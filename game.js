@@ -63,12 +63,21 @@ let W = 0, H = 0, DPR = 1;
 
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
-  W = window.innerWidth;
-  H = window.innerHeight;
+  // 用實際看得到的範圍（iPhone 轉向時 innerWidth 有時會慢一步才更新）
+  const vv = window.visualViewport;
+  W = Math.round(vv ? vv.width : window.innerWidth);
+  H = Math.round(vv ? vv.height : window.innerHeight);
   canvas.width = W * DPR;
   canvas.height = H * DPR;
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
 }
 window.addEventListener('resize', resize);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+// 手機轉向：iPhone 轉完之後尺寸才會穩定，所以隔一下再量幾次
+window.addEventListener('orientationchange', () => {
+  for (const ms of [100, 300, 600]) setTimeout(resize, ms);
+});
 resize();
 
 // ---------- 等角（45 度俯視）座標換算 ----------
