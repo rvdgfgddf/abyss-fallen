@@ -26,12 +26,54 @@
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
   #toast b { color: #ffcf7a; font-size: 20px; }
   #toast small { color: #a08a68; }
+  /* 在 LINE / Messenger / Instagram 內建瀏覽器裡的提示 */
+  #inapp {
+    position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 20;
+    width: min(92vw, 420px); box-sizing: border-box; padding: 10px 34px 10px 14px;
+    font: 14px/1.5 "Microsoft JhengHei", "PingFang TC", sans-serif; color: #e8d2a0;
+    background: rgba(24,14,10,0.94); border: 1px solid #a0602a; border-radius: 6px;
+    box-shadow: 0 0 16px rgba(0,0,0,0.6);
+  }
+  #inapp b { color: #ffcf7a; }
+  #inapp button { margin-top: 6px; padding: 5px 12px; font: inherit; color: #fff;
+    background: #8a3a18; border: 1px solid #d0783a; border-radius: 4px; }
+  #inapp .close { position: absolute; top: 4px; right: 6px; margin: 0; padding: 2px 8px;
+    background: none; border: none; color: #a08a68; font-size: 18px; }
 </style>
 </head>
 <body>
 <canvas id="game"></canvas>
 <div id="hud"></div>
 <div id="toast"></div>
+<script>
+// 偵測是不是在 LINE / Messenger / Instagram 的內建瀏覽器裡（這些常常不能轉橫向）
+(function () {
+  const ua = navigator.userAgent;
+  let app = null;
+  if (/\bLine\//i.test(ua)) app = 'LINE';
+  else if (/FBAN|FBAV|FB_IAB|Messenger/i.test(ua)) app = 'Messenger / Facebook';
+  else if (/Instagram/i.test(ua)) app = 'Instagram';
+  if (!app) return;
+  const box = document.createElement('div');
+  box.id = 'inapp';
+  box.innerHTML = `你正在 <b>${app}</b> 裡開啟遊戲，畫面可能無法轉成橫向。<br>`
+    + (app === 'LINE'
+      ? '<button id="inapp-open">用瀏覽器開啟</button>'
+      : '建議點右上角（或右下角）的 <b>⋯</b>，選「在瀏覽器中開啟」（Safari、Chrome 都可以）。')
+    + '<button class="close" aria-label="關閉">×</button>';
+  // 點提示不要觸發遊戲的「點一下重來」
+  box.addEventListener('pointerdown', e => e.stopPropagation());
+  box.querySelector('.close').onclick = () => box.remove();
+  const open = box.querySelector('#inapp-open');
+  if (open) open.onclick = () => {
+    // LINE 的功能：網址加上 openExternalBrowser=1 會改用手機的瀏覽器開
+    const u = new URL(location.href);
+    u.searchParams.set('openExternalBrowser', '1');
+    location.href = u.toString();
+  };
+  document.body.appendChild(box);
+})();
+</script>
 <script src="world.js"></script>
 <script src="game.js"></script>
 <script src="dev.js"></script>
