@@ -3,6 +3,10 @@
 //  一張墓地地圖、怪物一群群住在各處，法師自己探索、發現怪物就放火球
 // =====================================================
 
+// ---------- 開發者模式：網址加上 ?dev=1 才會開啟 ----------
+const DEV_MODE = new URLSearchParams(location.search).has('dev');
+const DEV = { god: false, damageMul: 1, speed: 1 }; // 無敵、怪物傷害倍率、遊戲速度
+
 // ---------- 可調整的數值（想改手感就改這裡） ----------
 const CONFIG = {
   mapTiles: 30,            // 地圖大小（格數，正方形）
@@ -37,6 +41,18 @@ const CONFIG = {
   packSizeMax: 4,
   respawnInterval: 6,      // 怪物變少時，每幾秒在遠處長出一群新的
   respawnMinDistance: 650, // 新的怪物至少離法師多遠（不會突然出現在眼前）
+
+  // 等級（只是看著角色慢慢升等，不會改變任何能力）
+  maxLevel: 99,
+  monsterXp: 10,           // 打死一隻怪得到多少經驗
+  xpBase: 50,              // 升級需要的經驗 = xpBase × 等級^xpGrowth
+  xpGrowth: 1.5,           // 越大，後面的等級越難升
+
+  // 網頁被暫停（手機背景、鎖螢幕、電腦睡眠）後回來
+  awayMaxHours: 8,         // 最多算幾小時
+  awaySimulateMinutes: 10, // 前幾分鐘真的一步步補跑，其餘用打怪速度估算
+  awayEfficiency: 1.0,     // 估算部分的效率（1 = 跟平常一樣快）
+  awayReportSeconds: 30,   // 暫停超過幾秒，回來才顯示結算
 };
 
 // ---------- 畫布 ----------
@@ -112,6 +128,54 @@ function pushOutOfGraves(e, radius) {
 let player, monsters, fireballs, particles, texts;
 let lights, scorches, shake;
 let respawnTimer, kills, time, gameOver;
+let level = 1, xp = 0;  // 等級和目前的經驗
+let bestLevel = 1;      // 最高紀錄（硬核模式：死了等級歸零，但紀錄會留著）
+let deathInfo = null;   // 死亡時的資料（顯示在死亡畫面）
+
+// 硬核模式：法師死亡，等級和經驗全部歸零，並且馬上存檔（重新整理也救不回來）
+function onDeath() {
+  player.hp = 0;
+  gameOver = true;
+  deathInfo = { level, kills, time, best: bestLevel };
+  // 玩家這時候看不到畫面（切到別的分頁、或回來時正在補跑）→ 留下回放
+  if (document.hidden || backlog > 0.5) captureReplay = true;
+  level = 1;
+  xp = 0;
+  saveGame();
+}
+
+// 從這一級升到下一級需要多少經驗
+function xpToNext(lv) {
+  return Math.round(CONFIG.xpBase * Math.pow(lv, CONFIG.xpGrowth));
+}
+
+// 得到經驗，夠了就升級；quiet = 不顯示升級特效（離開回來一次補算時用）
+function gainXp(n, quiet) {
+  if (level >= CONFIG.maxLevel) return;
+  xp += n;
+  while (level < CONFIG.maxLevel && xp >= xpToNext(level)) {
+    xp -= xpToNext(level);
+    level++;
+    if (!quiet) levelUpEffect();
+  }
+  if (level >= CONFIG.maxLevel) xp = 0;
+  bestLevel = Math.max(bestLevel, level);
+}
+
+// 升級特效：金色的光從法師身上亮起，加一行字
+function levelUpEffect() {
+  addText(player.x, player.y, `等級提升！ ${level}`, '#ffd86a', 2.2, true);
+  levelUpFx(player.x, player.y);
+}
+function levelUpFx(x, y) {
+  recordEvent(['levelup', x, y]);
+  lights.push({ x, y, life: 1.2, max: 1.2, r: 260 });
+  for (let i = 0; i < 30; i++) {
+    addParticle('ember', x + rand(-18, 18), y + rand(-18, 18), rand(0, 20), {
+      vx: rand(-15, 15), vy: rand(-15, 15), vz: rand(40, 110), size: rand(1.5, 2.6), life: rand(0.8, 1.6), drag: 0.97,
+    });
+  }
+}
 
 function reset() {
   player = {
@@ -130,13 +194,17 @@ function reset() {
   kills = 0;
   time = 0;
   gameOver = false;
+  recFrames = [];
   // 一開始地圖上就散布著一群一群的怪（出生點附近留空）
   let guard = 0;
   while (monsters.length < CONFIG.maxMonsters && guard++ < 100) spawnPack(WORLD.clearRadius + 150);
 }
 
 // 遊戲結束後點一下重來
-window.addEventListener('pointerdown', () => { if (gameOver) reset(); });
+window.addEventListener('pointerdown', () => {
+  if (replaying) endReplay();   // 回放中：跳過回放
+  else if (gameOver) reset();   // 死亡畫面：重來
+});
 
 // ---------- 怪物：一小群一小群住在地圖各處 ----------
 // 在地圖上找一個空地（不在墓碑上、離法師至少 minDist）
@@ -185,18 +253,279 @@ function aggro(m) {
   }
 }
 
+// ---------- 陣亡回放 ----------
+// 遊戲一直記錄最近 8 秒的戰況。法師如果在玩家看不到的時候死掉，
+// 等玩家回到畫面，就先播放陣亡前 8 秒，讓玩家知道是怎麼死的。
+const REPLAY_SECONDS = 8;
+let recFrames = [];        // 最近 8 秒，每一步一格
+let curEvents = [];        // 這一步發生的特效（爆炸、噴血、傷害數字…）
+let captureReplay = false; // 剛剛死了，要把記錄存成回放
+let deathReplay = null;    // 等玩家回來要播的回放
+let replaying = null;      // 正在播放的回放
+
+function recordEvent(ev) {
+  if (!replaying) curEvents.push(ev);
+}
+
+function recordFrame() {
+  recFrames.push({
+    t: time, lv: gameOver && deathInfo ? deathInfo.level : level,
+    p: { x: player.x, y: player.y, hp: player.hp, mana: player.mana, facing: player.facing, walking: player.walking, hurtFlash: player.hurtFlash },
+    m: monsters.map(m => ({ x: m.x, y: m.y, hp: m.hp, maxHp: m.maxHp, flash: m.flash, wobble: m.wobble })),
+    f: fireballs.map(f => ({ x: f.x, y: f.y, vx: f.vx, vy: f.vy, seed: f.seed, traveled: f.traveled })),
+    ev: curEvents,
+  });
+  curEvents = [];
+  if (recFrames.length > REPLAY_SECONDS * 30) recFrames.shift();
+}
+
+function startReplay() {
+  replaying = {
+    frames: deathReplay, i: 0, acc: 0, hold: 0,
+    saved: { player, monsters, fireballs, particles, texts, lights, scorches, time, level, gameOver },
+  };
+  deathReplay = null;
+  particles = []; texts = []; lights = []; scorches = [];
+  gameOver = false;
+  applyFrame(replaying.frames[0]);
+}
+
+function applyFrame(fr) {
+  player = Object.assign({}, fr.p);
+  monsters = fr.m;
+  fireballs = fr.f;
+  time = fr.t;
+  level = fr.lv;
+  for (const ev of fr.ev) replayEvent(ev);
+}
+
+function replayEvent(ev) {
+  const [type, x, y] = ev;
+  if (type === 'cast') castFx(x, y);
+  else if (type === 'explode') explodeFx(x, y);
+  else if (type === 'chips') emitStoneChips({ x, y });
+  else if (type === 'blood') emitBlood({ x, y });
+  else if (type === 'levelup') levelUpFx(x, y);
+  else if (type === 'text') addText(x, y, ev[3], ev[4], ev[5], ev[6]);
+}
+
+function updateReplay(dt) {
+  const r = replaying;
+  r.acc += dt;
+  while (r.acc >= STEP && r.i < r.frames.length - 1) {
+    r.acc -= STEP;
+    r.i++;
+    applyFrame(r.frames[r.i]);
+    for (const f of fireballs) emitTrail(f, STEP);
+    updateEffects(STEP);
+  }
+  if (r.i >= r.frames.length - 1) {
+    // 播到最後（倒下的那一刻）停 1.5 秒
+    updateEffects(dt);
+    r.hold += dt;
+    if (r.hold > 1.5) endReplay();
+  }
+}
+
+function endReplay() {
+  const sv = replaying.saved;
+  player = sv.player; monsters = sv.monsters; fireballs = sv.fireballs;
+  particles = sv.particles; texts = sv.texts; lights = sv.lights; scorches = sv.scorches;
+  time = sv.time; level = sv.level; gameOver = sv.gameOver;
+  replaying = null;
+  lastTick = Date.now(); // 回放的時間不算進遊戲
+}
+
+function drawReplayOverlay() {
+  const r = replaying;
+  // 四周一圈暗紅色
+  const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
+  g.addColorStop(0, 'rgba(80,0,0,0)');
+  g.addColorStop(1, 'rgba(90,0,0,0.55)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  // 上方的標題和進度
+  const remain = Math.max(0, (r.frames.length - 1 - r.i) * STEP);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(0, 0, W, 74);
+  ctx.fillStyle = '#e04030';
+  ctx.font = 'bold 22px "Microsoft JhengHei", serif';
+  ctx.fillText('陣亡回放', W / 2, 28);
+  ctx.fillStyle = '#d9b36a';
+  ctx.font = '14px "Microsoft JhengHei", sans-serif';
+  ctx.fillText(remain > 0 ? `你不在的時候，法師是這樣倒下的…… 倒下前 ${remain.toFixed(1)} 秒` : '法師倒下了', W / 2, 50);
+  ctx.fillStyle = '#a08a68';
+  ctx.font = '12px "Microsoft JhengHei", sans-serif';
+  ctx.fillText('點一下跳過', W / 2, 67);
+  // 進度條
+  const k = r.i / Math.max(1, r.frames.length - 1);
+  ctx.fillStyle = '#3a1010';
+  ctx.fillRect(0, 72, W, 2);
+  ctx.fillStyle = '#c0281c';
+  ctx.fillRect(0, 72, W * k, 2);
+}
+
 // ---------- 主迴圈 ----------
+// 遊戲用「固定步調」前進：每一步 1/30 秒，依照真實經過的時間決定要走幾步。
+// 這樣不管畫面在不在前景，遊戲時間都跟真實時間一樣在走。
 reset();
-let last = performance.now();
+const STEP = 1 / 30;
+const MAX_STEPS_PER_TICK = 300; // 每次最多跑幾步，避免一次補太多讓畫面卡住
+// 用 Date.now()（真實時鐘）量時間，電腦睡眠或手機鎖螢幕期間也會照算
+let lastTick = Date.now();
+let backlog = 0;             // 還沒跑完的時間（秒）
+let awayReport = null;       // 暫停回來後要顯示的結算
+
+// 記錄法師平常的打怪速度（給離開太久時估算用）
+let rateSeconds = 0, rateKills = 0;
+function killRate() {
+  return rateSeconds < 30 ? 0.25 : rateKills / rateSeconds; // 每秒擊殺幾隻
+}
+
+function step() {
+  if (!gameOver) {
+    const k0 = kills;
+    update(STEP);
+    rateSeconds += STEP;
+    rateKills += Math.max(0, kills - k0);
+    recordFrame();
+    if (captureReplay) { deathReplay = recFrames.slice(); captureReplay = false; }
+  } else {
+    curEvents = [];
+  }
+  updateEffects(STEP);
+}
+
+// 把真實經過的時間換成遊戲步數跑掉
+function tick() {
+  if (replaying) return; // 回放中：遊戲先停著
+  const now = Date.now();
+  const gap = Math.max(0, now - lastTick) / 1000;
+  lastTick = now;
+
+  if (gap > CONFIG.awayReportSeconds) {
+    // 網頁剛剛被暫停了一段時間（手機背景、鎖螢幕、電腦睡眠）
+    const counted = Math.min(gap, CONFIG.awayMaxHours * 3600);     // 最多算 8 小時
+    const simulated = Math.min(counted, CONFIG.awaySimulateMinutes * 60); // 前 10 分鐘真的補跑
+    const estimated = counted - simulated;                          // 其餘用打怪速度估算
+    // 估算的部分等補跑完再加：如果補跑時法師死了，就不算
+    awayReport = { away: gap, capped: gap > counted, killsBefore: kills, levelBefore: level, estimated };
+    backlog += simulated;
+  } else {
+    backlog += gap * DEV.speed; // 開發者模式可以加速
+  }
+
+  let n = 0;
+  while (backlog >= STEP && n < MAX_STEPS_PER_TICK) {
+    step();
+    backlog -= STEP;
+    n++;
+  }
+  // 補跑完了：顯示離開期間的結算
+  if (awayReport && backlog < STEP) {
+    const r = awayReport;
+    awayReport = null;
+    if (gameOver) {
+      showAwayDeath(r.away);
+    } else {
+      if (r.estimated > 0) {
+        const estKills = Math.floor(r.estimated * killRate() * CONFIG.awayEfficiency);
+        kills += estKills;
+        time += r.estimated;
+        gainXp(estKills * CONFIG.monsterXp, true);
+      }
+      showAwayReport(r.away, kills - r.killsBefore, r.capped, r.levelBefore);
+    }
+  }
+}
+
+function formatDuration(sec) {
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+  if (h > 0) return `${h} 小時 ${m} 分`;
+  if (m > 0) return `${m} 分 ${s} 秒`;
+  return `${s} 秒`;
+}
+
+let toastTimer = null;
+function showToast(html) {
+  const el = document.getElementById('toast');
+  el.innerHTML = html;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 7000);
+}
+
+// 離開期間法師死掉了
+function showAwayDeath(awaySec) {
+  showToast(`你離開了 ${formatDuration(awaySec)}<br>法師在你不在的時候<b style="color:#e04030">陣亡了</b>`);
+}
+function showAwayReport(awaySec, gained, capped, levelBefore) {
+  showToast(
+    `你離開了 ${formatDuration(awaySec)}<br>` +
+    `法師在墓地擊殺了 <b>${gained}</b> 隻怪` +
+    (level > levelBefore ? `<br>等級 ${levelBefore} → <b>${level}</b>` : '') +
+    (capped ? `<br><small>（最多計算 ${CONFIG.awayMaxHours} 小時）</small>` : ''));
+}
+
+// ---------- 本機存檔（存在這個瀏覽器裡） ----------
+// 開發者模式用另一個存檔，測試不會動到正式的角色
+const SAVE_KEY = DEV_MODE ? 'abyss-fallen-dev-save' : 'abyss-fallen-save';
+
+function saveGame() {
+  if (replaying) return; // 回放中顯示的是過去的畫面，不能存（死亡時已經存好了）
+  const data = {
+    v: 1,
+    level, xp, bestLevel,
+    kills: gameOver ? 0 : kills,
+    time: gameOver ? 0 : time,
+    rateSeconds, rateKills,   // 打怪速度（離開太久時估算用）
+    lastSeen: Date.now(),     // 最後一次存檔的時間
+  };
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { /* 存不了就算了，不影響遊戲 */ }
+}
+
+function loadGame() {
+  let data = null;
+  try { data = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) { data = null; }
+  if (!data || data.v !== 1) return;
+  level = clamp(Math.floor(data.level) || 1, 1, CONFIG.maxLevel);
+  bestLevel = clamp(Math.floor(data.bestLevel) || level, level, CONFIG.maxLevel);
+  xp = Math.max(0, data.xp || 0);
+  kills = Math.max(0, data.kills || 0);
+  time = Math.max(0, data.time || 0);
+  rateSeconds = Math.max(0, data.rateSeconds || 0);
+  rateKills = Math.max(0, data.rateKills || 0);
+  // 從上次存檔的時間開始算：關掉網頁這段期間，法師也在掛機（最多算 8 小時）
+  if (data.lastSeen && data.lastSeen < Date.now()) lastTick = data.lastSeen;
+}
+
+loadGame();
+setInterval(saveGame, 5000);                    // 每 5 秒存一次
+document.addEventListener('visibilitychange', saveGame); // 切走、切回來時存
+window.addEventListener('pagehide', saveGame);  // 關掉網頁、重新整理時存
+
+// 在前景：每一幀跑遊戲、畫畫面
+let lastFrame = performance.now();
 function loop(now) {
-  const dt = clamp((now - last) / 1000, 0, 0.05); // 不會是負的，也不會一次跳太多
-  last = now;
-  if (!gameOver) update(dt);
-  updateEffects(dt);
-  draw();
+  const dt = clamp((now - lastFrame) / 1000, 0, 0.1);
+  lastFrame = now;
+  if (!document.hidden) {
+    // 玩家回來了，而且補跑完了：有回放就先播
+    if (!replaying && deathReplay && backlog < STEP && !awayReport) startReplay();
+    if (replaying) updateReplay(dt);
+    else tick();
+    draw();
+  }
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
+
+// 在背景（切到別的分頁）：瀏覽器會停掉畫面更新，
+// 所以另外開一個背景計時器，定時把遊戲往前推（不用畫畫面）
+const bgTimer = new Worker(URL.createObjectURL(new Blob(
+  ['setInterval(() => postMessage(0), 200);'], { type: 'text/javascript' })));
+bgTimer.onmessage = () => { if (document.hidden) tick(); };
 
 function update(dt) {
   time += dt;
@@ -301,11 +630,12 @@ function update(dt) {
       if (d > 26) {
         moveWithSteering(m, Math.cos(a), Math.sin(a), CONFIG.monsterSpeed * dt, 12);
       } else if (m.hitTimer <= 0) {
-        player.hp -= CONFIG.monsterDamage;
+        const dmg = DEV.god ? 0 : CONFIG.monsterDamage * DEV.damageMul;
+        player.hp -= dmg;
         player.hurtFlash = 0.2;
         m.hitTimer = CONFIG.monsterHitCooldown;
-        addText(player.x, player.y, '-' + CONFIG.monsterDamage, '#ff5544');
-        if (player.hp <= 0) { player.hp = 0; gameOver = true; }
+        addText(player.x, player.y, '-' + dmg, '#ff5544');
+        if (player.hp <= 0) onDeath();
       }
     }
   }
@@ -350,6 +680,7 @@ function update(dt) {
   monsters = monsters.filter(m => {
     if (m.hp > 0) return true;
     kills++;
+    gainXp(CONFIG.monsterXp);
     emitBlood(m);
     return false;
   });
@@ -367,9 +698,14 @@ function castFireball(target) {
     seed: Math.random() * 100,
     traveled: 0,
   });
-  // 出手時法杖噴一點火花
+  castFx(player.x + Math.cos(a) * 18, player.y + Math.sin(a) * 18);
+}
+
+// 出手時法杖噴一點火花
+function castFx(x, y) {
+  recordEvent(['cast', x, y]);
   for (let i = 0; i < 6; i++) {
-    addParticle('fire', player.x + Math.cos(a) * 18, player.y + Math.sin(a) * 18, 24, {
+    addParticle('fire', x, y, 24, {
       speed: rand(20, 60), vz: rand(10, 40), size: rand(6, 10), life: rand(0.15, 0.3),
     });
   }
@@ -385,7 +721,13 @@ function explode(f) {
       addText(m.x, m.y, CONFIG.fireballDamage, '#ffd27a');
     }
   }
+  explodeFx(f.x, f.y);
+}
 
+// 爆炸的畫面效果（回放時也會用到）
+function explodeFx(x, y) {
+  recordEvent(['explode', x, y]);
+  const f = { x, y };
   // 一瞬間的白熱強光
   addParticle('white', f.x, f.y, 18, { speed: 0, size: 45, life: 0.14 });
   // 火焰往外炸開
@@ -464,6 +806,7 @@ function emitTrail(f, dt) {
 
 // 火球打到墓碑時噴出的碎石
 function emitStoneChips(f) {
+  recordEvent(['chips', f.x, f.y]);
   for (let i = 0; i < 12; i++) {
     addParticle('chip', f.x, f.y, rand(14, 30), {
       speed: rand(60, 170), vz: rand(60, 180), size: rand(1.5, 3), life: rand(0.6, 1.0), drag: 0.96,
@@ -472,6 +815,7 @@ function emitStoneChips(f) {
 }
 
 function emitBlood(m) {
+  recordEvent(['blood', m.x, m.y]);
   for (let i = 0; i < 14; i++) {
     addParticle('blood', m.x, m.y, 16, {
       speed: rand(30, 110), vz: rand(40, 140), size: rand(2, 3.5), life: rand(0.5, 0.8), drag: 0.95,
@@ -479,8 +823,10 @@ function emitBlood(m) {
   }
 }
 
-function addText(x, y, txt, color) {
-  texts.push({ x, y, txt: String(txt), color, life: 0.8, z: 30 });
+// life = 顯示幾秒；big = 大字（例如升級）
+function addText(x, y, txt, color, life = 0.8, big = false) {
+  recordEvent(['text', x, y, txt, color, life, big]);
+  texts.push({ x, y, txt: String(txt), color, life, z: 30, big });
 }
 
 function updateEffects(dt) {
@@ -579,7 +925,7 @@ function staffTip() {
 function collectLights() {
   const out = [];
   const flick = 0.9 + Math.random() * 0.1;
-  out.push({ x: player.x, y: player.y, r: LIGHT.staff, a: 0.55 * flick });
+  out.push({ x: player.x, y: player.y, r: LIGHT.staff, a: (player.hp > 0 ? 0.55 : 0.45) * flick });
   for (const f of fireballs) out.push({ x: f.x, y: f.y, r: LIGHT.fireball, a: 1.0 * flick });
   for (const l of lights) {
     const k = l.life / l.max;
@@ -725,22 +1071,24 @@ function draw() {
   }
 
   // 法杖頂端的火光、怪物的紅眼
-  const tip = staffTip();
-  ctx.globalAlpha = 0.9;
-  const tipSize = 11 + Math.random() * 2;
-  ctx.drawImage(SPRITE.orange, tip.hx - tipSize, tip.hy - 18 - tipSize, tipSize * 2, tipSize * 2);
-  ctx.globalAlpha = 1;
-  ctx.drawImage(SPRITE.white, tip.hx - 3, tip.hy - 21, 6, 6);
+  if (player.hp > 0) { // 死了法杖的火就熄了
+    const tip = staffTip();
+    ctx.globalAlpha = 0.9;
+    const tipSize = 11 + Math.random() * 2;
+    ctx.drawImage(SPRITE.orange, tip.hx - tipSize, tip.hy - 18 - tipSize, tipSize * 2, tipSize * 2);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(SPRITE.white, tip.hx - 3, tip.hy - 21, 6, 6);
+  }
   for (const m of monsters) drawMonsterEyes(m);
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
 
   // ===== 5. 介面：怪物血條、傷害數字 =====
   for (const m of monsters) drawMonsterHpBar(m);
-  ctx.font = 'bold 16px sans-serif';
   ctx.textAlign = 'center';
   for (const t of texts) {
     const s = toScreen(t.x, t.y);
+    ctx.font = t.big ? 'bold 22px "Microsoft JhengHei", serif' : 'bold 16px sans-serif';
     ctx.globalAlpha = Math.min(1, t.life * 2);
     ctx.fillStyle = '#000';
     ctx.fillText(t.txt, s.sx + 1, s.sy - 30 - t.z + 1);
@@ -763,6 +1111,7 @@ function draw() {
   }
 
   drawHud();
+  if (replaying) drawReplayOverlay();
 }
 
 function drawMap(cam, zoom) {
@@ -799,6 +1148,7 @@ function drawShadow(x, y, r) {
 }
 
 function drawPlayer() {
+  if (player.hp <= 0) { drawPlayerFallen(); return; }
   const s = toScreen(player.x, player.y);
   const { hx, hy, bob } = staffTip();
   drawShadow(player.x, player.y, 16);
@@ -818,6 +1168,29 @@ function drawPlayer() {
   // 法杖
   ctx.strokeStyle = '#7b5a3a'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.moveTo(hx, hy + 10); ctx.lineTo(hx, hy - 16); ctx.stroke();
+}
+
+// 法師倒在地上：長袍攤在地上、兜帽滾到一旁、法杖掉在地上、身下一灘血
+function drawPlayerFallen() {
+  const s = toScreen(player.x, player.y);
+  ctx.fillStyle = 'rgba(70,6,6,0.75)';
+  ctx.beginPath(); ctx.ellipse(s.sx + 4, s.sy + 1, 24, 9, 0, 0, Math.PI * 2); ctx.fill();
+  // 法杖
+  ctx.strokeStyle = '#5b4028'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(s.sx - 22, s.sy + 6); ctx.lineTo(s.sx + 10, s.sy - 6); ctx.stroke();
+  // 長袍（躺平）
+  ctx.fillStyle = '#2e1c46';
+  ctx.beginPath();
+  ctx.moveTo(s.sx - 14, s.sy - 4);
+  ctx.lineTo(s.sx + 14, s.sy - 9);
+  ctx.lineTo(s.sx + 18, s.sy + 1);
+  ctx.lineTo(s.sx - 12, s.sy + 5);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#8a6a3a'; ctx.lineWidth = 1.2; ctx.stroke();
+  // 兜帽
+  ctx.fillStyle = '#1c1030';
+  ctx.beginPath(); ctx.ellipse(s.sx - 19, s.sy - 1, 7, 5, -0.3, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#8a6a3a'; ctx.stroke();
 }
 
 function drawMonster(m) {
@@ -867,13 +1240,15 @@ function drawGlowScreen(x, y, r, color) {
 
 function drawHud() {
   hud.innerHTML =
+    `等級 ${level}` + (bestLevel > level ? `　<span style="color:#a08a68">最高紀錄 ${bestLevel}</span>` : '') + `<br>` +
     `生命 ${Math.ceil(player.hp)} / ${CONFIG.playerHp}<br>` +
     `魔力 ${Math.floor(player.mana)} / ${CONFIG.playerMana}<br>` +
-    `擊殺 ${kills}　時間 ${Math.floor(time)} 秒`;
+    `擊殺 ${kills}　時間 ${formatDuration(time)}`;
 
   // 生命球（左下，紅）和魔力球（右下，藍）
   drawOrb(50, H - 50, player.hp / CONFIG.playerHp, '#1a0606', '#a01010');
   drawOrb(W - 50, H - 50, player.mana / CONFIG.playerMana, '#06081a', '#1c3fb0');
+  drawXpBar();
 
   if (gameOver) {
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
@@ -881,11 +1256,55 @@ function drawHud() {
     ctx.textAlign = 'center';
     ctx.fillStyle = '#c0281c';
     ctx.font = 'bold 42px "Microsoft JhengHei", serif';
-    ctx.fillText('你已死亡', W / 2, H / 2 - 10);
+    ctx.fillText('你已死亡', W / 2, H / 2 - 40);
+    const d = deathInfo || { level: 1, kills, time, best: bestLevel };
     ctx.fillStyle = '#d9b36a';
     ctx.font = '18px "Microsoft JhengHei", sans-serif';
-    ctx.fillText(`擊殺 ${kills} 隻，撐了 ${Math.floor(time)} 秒 — 點一下重來`, W / 2, H / 2 + 30);
+    ctx.fillText(`這一世練到 ${d.level} 等，擊殺 ${d.kills} 隻，撐了 ${formatDuration(d.time)}`, W / 2, H / 2);
+    ctx.fillStyle = '#a08a68';
+    ctx.font = '15px "Microsoft JhengHei", sans-serif';
+    ctx.fillText(`最高紀錄 ${d.best} 等`, W / 2, H / 2 + 26);
+    ctx.fillStyle = '#c0281c';
+    ctx.fillText('硬核模式：等級已歸零，點一下從 1 等重新開始', W / 2, H / 2 + 56);
   }
+}
+
+// 經驗條：在生命球和魔力球中間
+function drawXpBar() {
+  const x0 = 100, x1 = W - 100, y = H - 26, h = 9;
+  const w = x1 - x0;
+  if (w < 60) return;
+  const isMax = level >= CONFIG.maxLevel;
+  const ratio = isMax ? 1 : xp / xpToNext(level);
+
+  // 底框
+  ctx.fillStyle = 'rgba(10,7,5,0.85)';
+  ctx.fillRect(x0, y, w, h);
+  // 經驗（暗金色漸層）
+  const g = ctx.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, '#e8c070');
+  g.addColorStop(0.5, '#b8862e');
+  g.addColorStop(1, '#6e4a14');
+  ctx.fillStyle = g;
+  ctx.fillRect(x0, y, w * ratio, h);
+  // 分成 10 格的刻度
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  for (let i = 1; i < 10; i++) ctx.fillRect(x0 + (w * i) / 10, y, 1, h);
+  // 外框
+  ctx.strokeStyle = '#8a6a3a';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x0 - 0.5, y - 0.5, w + 1, h + 1);
+
+  // 文字
+  ctx.textAlign = 'center';
+  ctx.font = '600 13px "Microsoft JhengHei", "PingFang TC", sans-serif';
+  const text = isMax
+    ? `等級 ${level}（最高等級）`
+    : `等級 ${level}　經驗 ${Math.floor(xp)} / ${xpToNext(level)}（${Math.floor(ratio * 100)}%）`;
+  ctx.fillStyle = '#000';
+  ctx.fillText(text, W / 2 + 1, y - 6 + 1);
+  ctx.fillStyle = '#d9b36a';
+  ctx.fillText(text, W / 2, y - 6);
 }
 
 function drawOrb(x, y, ratio, bg, fill) {
