@@ -10,6 +10,9 @@ const CONFIG = {
 
   playerSpeed: 120,        // 法師走路速度
   playerHp: 100,
+  playerMana: 100,         // 魔力上限
+  manaRegen: 10,           // 每秒自動回復多少魔力（越大越好打）
+  fireballCost: 15,        // 放一次火球要花多少魔力
 
   castRange: 260,          // 火球施法距離：怪在這範圍內才放火球，太遠就走過去
   castCooldown: 0.9,       // 每幾秒放一次火球
@@ -65,7 +68,7 @@ let spawnTimer, spawnInterval, kills, time, gameOver;
 function reset() {
   player = {
     x: MAP_SIZE / 2, y: MAP_SIZE / 2,
-    hp: CONFIG.playerHp, castTimer: 0, facing: 0, walking: false, hurtFlash: 0,
+    hp: CONFIG.playerHp, mana: CONFIG.playerMana, castTimer: 0, facing: 0, walking: false, hurtFlash: 0,
   };
   monsters = [];
   fireballs = [];
@@ -122,6 +125,8 @@ function update(dt) {
   const target = nearestMonster();
   player.castTimer -= dt;
   player.walking = false;
+  // 魔力慢慢回復
+  player.mana = Math.min(CONFIG.playerMana, player.mana + CONFIG.manaRegen * dt);
   if (target) {
     const d = dist(player, target);
     player.facing = Math.atan2(target.y - player.y, target.x - player.x);
@@ -130,8 +135,10 @@ function update(dt) {
       player.x += Math.cos(player.facing) * CONFIG.playerSpeed * dt;
       player.y += Math.sin(player.facing) * CONFIG.playerSpeed * dt;
       player.walking = true;
-    } else if (player.castTimer <= 0) {
+    } else if (player.castTimer <= 0 && player.mana >= CONFIG.fireballCost) {
+      // 魔力夠才放火球，不夠就站著等魔力回來
       castFireball(target);
+      player.mana -= CONFIG.fireballCost;
       player.castTimer = CONFIG.castCooldown;
     }
   }
@@ -423,20 +430,12 @@ function drawGlowScreen(x, y, r, color) {
 function drawHud() {
   hud.innerHTML =
     `生命 ${Math.ceil(player.hp)} / ${CONFIG.playerHp}<br>` +
+    `魔力 ${Math.floor(player.mana)} / ${CONFIG.playerMana}<br>` +
     `擊殺 ${kills}　時間 ${Math.floor(time)} 秒`;
 
-  // 生命球（左下）
-  const r = 34, x = 50, y = H - 50;
-  ctx.fillStyle = '#1a0606';
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-  const ratio = player.hp / CONFIG.playerHp;
-  ctx.save();
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip();
-  ctx.fillStyle = '#a01010';
-  ctx.fillRect(x - r, y + r - ratio * r * 2, r * 2, ratio * r * 2);
-  ctx.restore();
-  ctx.strokeStyle = '#8a6a3a'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+  // 生命球（左下，紅）和魔力球（右下，藍）
+  drawOrb(50, H - 50, player.hp / CONFIG.playerHp, '#1a0606', '#a01010');
+  drawOrb(W - 50, H - 50, player.mana / CONFIG.playerMana, '#06081a', '#1c3fb0');
 
   if (gameOver) {
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
@@ -449,6 +448,20 @@ function drawHud() {
     ctx.font = '18px "Microsoft JhengHei", sans-serif';
     ctx.fillText(`擊殺 ${kills} 隻，撐了 ${Math.floor(time)} 秒 — 點一下重來`, W / 2, H / 2 + 30);
   }
+}
+
+function drawOrb(x, y, ratio, bg, fill) {
+  const r = 34;
+  ratio = Math.max(0, Math.min(1, ratio));
+  ctx.fillStyle = bg;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  ctx.save();
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip();
+  ctx.fillStyle = fill;
+  ctx.fillRect(x - r, y + r - ratio * r * 2, r * 2, ratio * r * 2);
+  ctx.restore();
+  ctx.strokeStyle = '#8a6a3a'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
 }
 
 // ---------- 小工具 ----------
