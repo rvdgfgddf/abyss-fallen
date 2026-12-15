@@ -160,16 +160,31 @@ function sightFade(d) {
 }
 function sightAlpha(e) { return sightFade(Math.hypot(e.x - player.x, e.y - player.y)); }
 
+// 霧的邊緣不是正圓：用緩慢起伏的數值（-1 ~ 1）讓有些地方凹進來、有些凸出去
+function fogNoise(x, y, t) {
+  return (Math.sin(x / 61 + Math.sin(y / 83 + t * 0.31) * 1.4 + t * 0.23)
+    + Math.sin(y / 53 + Math.sin(x / 97 - t * 0.27) * 1.4 - t * 0.19)
+    + Math.sin((x + y) / 37 + t * 0.37) * 0.6 + Math.sin((x - y) / 29 - t * 0.41) * 0.4) / 3;
+}
+// 離法師 d 的地方有多清楚：從 from 開始變霧，到 to 完全是霧（都是視野的倍數）
+function fogEdge(d, noise, from, to) {
+  const t = clamp((to - d / CONFIG.sightRange - noise * FOG_WOBBLE) / (to - from), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+const FOG_WOBBLE = 0.2;   // 邊緣凹凸的程度（0 = 正圓）
+const FOG_REACH = 1.35;   // 霧的邊緣最遠到視野的幾倍
+
 // 把法師現在看得到的範圍記成「走過」
 function explore(force) {
   if (!force && exploredAt && Math.hypot(player.x - exploredAt.x, player.y - exploredAt.y) < 12) return;
   exploredAt = { x: player.x, y: player.y };
-  const R = CONFIG.sightRange;
+  const R = CONFIG.sightRange * FOG_REACH;
   const i0 = Math.max(0, Math.floor((player.x - R) / FOG_CELL)), i1 = Math.min(FOG_N - 1, Math.floor((player.x + R) / FOG_CELL));
   const j0 = Math.max(0, Math.floor((player.y - R) / FOG_CELL)), j1 = Math.min(FOG_N - 1, Math.floor((player.y + R) / FOG_CELL));
   for (let j = j0; j <= j1; j++) {
     for (let i = i0; i <= i1; i++) {
-      const v = sightFade(Math.hypot((i + 0.5) * FOG_CELL - player.x, (j + 0.5) * FOG_CELL - player.y));
+      const x = (i + 0.5) * FOG_CELL, y = (j + 0.5) * FOG_CELL;
+      const v = fogEdge(Math.hypot(x - player.x, y - player.y), fogNoise(x, y, 0), 0.7, 1.15);
       if (v > explored[j * FOG_N + i]) { explored[j * FOG_N + i] = v; exploredDirty = true; }
     }
   }
@@ -1332,16 +1347,23 @@ const fctx = fogCanvas.getContext('2d');
 const unseenCanvas = document.createElement('canvas'); // 沒走過的地方 = 黑
 unseenCanvas.width = unseenCanvas.height = FOG_N;
 const uctx = unseenCanvas.getContext('2d');
-const sightSprite = (() => { // 視野：中間完全清楚，邊緣慢慢變霧
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
-  const g = c.getContext('2d');
-  const gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
-  for (const k of [0, 0.8, 0.84, 0.88, 0.92, 0.96, 1]) gr.addColorStop(k, `rgba(0,0,0,${sightFade(k * CONFIG.sightRange)})`);
-  g.fillStyle = gr;
-  g.fillRect(0, 0, 256, 256);
-  return c;
-})();
+// 視野的形狀：中間清楚，往外慢慢變霧，邊緣不規則，會隨著走動和時間慢慢變形
+const SIGHT_N = 40;
+const sightCanvas = document.createElement('canvas');
+sightCanvas.width = sightCanvas.height = SIGHT_N;
+const sctx = sightCanvas.getContext('2d');
+const sightImg = sctx.createImageData(SIGHT_N, SIGHT_N);
+function updateSight(t) {
+  const R = CONFIG.sightRange * FOG_REACH, cell = R * 2 / SIGHT_N;
+  for (let j = 0, k = 3; j < SIGHT_N; j++) {
+    for (let i = 0; i < SIGHT_N; i++, k += 4) {
+      const dx = (i + 0.5) * cell - R, dy = (j + 0.5) * cell - R;
+      const d = Math.hypot(dx, dy);
+      sightImg.data[k] = d >= R ? 0 : 255 * fogEdge(d, fogNoise(player.x + dx, player.y + dy, t), 0.5, 1.1);
+    }
+  }
+  sctx.putImageData(sightImg, 0, 0);
+}
 const mistSprite = (() => { // 一團一團的霧氣，左右上下可以無縫接起來
   const c = document.createElement('canvas');
   c.width = c.height = 256;
@@ -1391,11 +1413,16 @@ function drawFog() {
   }
   fctx.globalAlpha = 1;
   // 3. 沒走過的地方全黑
-  fctx.drawImage(unseenCanvas, 0, 0, MAP_SIZE, MAP_SIZE);
+  fctx.restore();
+  fctx.save();
+  setWorld(fctx, FOG.scale);
+  fctx.transform(1, 0.5, -1, 0.5, 0, 0);
+  fctx.drawImage(unseenCanvas, -20, -20, MAP_SIZE + 40, MAP_SIZE + 40); // 稍微超出地圖，邊界才不會漏出一條線
   // 4. 挖出現在的視野
-  const R = CONFIG.sightRange;
+  const R = CONFIG.sightRange * FOG_REACH;
+  updateSight(t);
   fctx.globalCompositeOperation = 'destination-out';
-  fctx.drawImage(sightSprite, player.x - R, player.y - R, R * 2, R * 2);
+  fctx.drawImage(sightCanvas, player.x - R, player.y - R, R * 2, R * 2);
   fctx.restore();
 
   ctx.save();
