@@ -36,13 +36,6 @@
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
   #toast b { color: #ffcf7a; font-size: 20px; }
   #toast small { color: #a08a68; }
-  /* 全螢幕按鈕（只在手機、平板上出現） */
-  #fs {
-    position: fixed; top: calc(10px + var(--safe-t)); right: calc(12px + var(--safe-r)); z-index: 5;
-    padding: 8px 12px; font: 14px/1 "Microsoft JhengHei", "PingFang TC", sans-serif;
-    color: #d9b36a; background: rgba(20,14,10,0.75); border: 1px solid #6a4a2a; border-radius: 4px;
-  }
-  #fs[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -60,6 +53,5 @@ if (/\bLine\//i.test(navigator.userAgent) && !new URLSearchParams(location.searc
 <script src="world.js"></script>
 <script src="game.js"></script>
 <script src="dev.js"></script>
-<script src="fullscreen.js"></script>
 </body>
 </html>
