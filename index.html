@@ -4,13 +4,23 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="墜淵者">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
 <meta name="theme-color" content="#0b0806">
 <title>墜淵者</title>
 <style>
+  /* 手機瀏海、圓角、底部橫條佔掉的寬度 */
+  :root {
+    --safe-t: env(safe-area-inset-top, 0px); --safe-r: env(safe-area-inset-right, 0px);
+    --safe-b: env(safe-area-inset-bottom, 0px); --safe-l: env(safe-area-inset-left, 0px);
+  }
   html, body { margin: 0; height: 100%; background: #0b0806; overflow: hidden; touch-action: none; }
   canvas { display: block; position: fixed; top: 0; left: 0; }
   #hud {
-    position: fixed; top: 10px; left: 12px; color: #d9b36a;
+    position: fixed; top: calc(10px + var(--safe-t)); left: calc(12px + var(--safe-l)); color: #d9b36a;
     font: 600 15px/1.5 "Microsoft JhengHei", "PingFang TC", sans-serif;
     text-shadow: 0 0 6px #000; pointer-events: none;
   }
@@ -40,6 +50,27 @@
     background: #8a3a18; border: 1px solid #d0783a; border-radius: 4px; }
   #inapp .close { position: absolute; top: 4px; right: 6px; margin: 0; padding: 2px 8px;
     background: none; border: none; color: #a08a68; font-size: 18px; }
+  /* 全螢幕按鈕（只在手機、平板上出現） */
+  #fs {
+    position: fixed; top: calc(10px + var(--safe-t)); right: calc(12px + var(--safe-r)); z-index: 5;
+    padding: 8px 12px; font: 14px/1 "Microsoft JhengHei", "PingFang TC", sans-serif;
+    color: #d9b36a; background: rgba(20,14,10,0.75); border: 1px solid #6a4a2a; border-radius: 4px;
+  }
+  #fs[hidden] { display: none; }
+  #fshelp {
+    position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.7);
+  }
+  #fshelp > div {
+    box-sizing: border-box; width: min(90vw, 460px); max-height: 92vh; overflow-y: auto; touch-action: pan-y;
+    padding: 14px 18px; font: 15px/1.6 "Microsoft JhengHei", "PingFang TC", sans-serif; color: #e8d2a0;
+    background: #18100b; border: 1px solid #a0602a; border-radius: 6px;
+  }
+  #fshelp b { color: #ffcf7a; }
+  #fshelp ol { margin: 6px 0; padding-left: 22px; }
+  #fshelp small { display: block; color: #b89c74; }
+  #fshelp button { margin-top: 10px; padding: 7px 18px; font: inherit; color: #fff;
+    background: #8a3a18; border: 1px solid #d0783a; border-radius: 4px; }
 </style>
 </head>
 <body>
@@ -76,6 +107,21 @@
     }
   }
 
+  // 複製文字（新舊瀏覽器都能用）
+  function copyText(text) {
+    try { navigator.clipboard.writeText(text).catch(() => fallbackCopy(text)); }
+    catch (e) { fallbackCopy(text); }
+  }
+  function fallbackCopy(text) {
+    const t = document.createElement('textarea');
+    t.value = text;
+    t.style.position = 'fixed'; t.style.opacity = '0';
+    document.body.appendChild(t);
+    t.select();
+    try { document.execCommand('copy'); } catch (e) { /* 複製不了就算了 */ }
+    t.remove();
+  }
+
   // LINE：直接自動跳到瀏覽器（如果已經試過一次還在 LINE 裡，就不再自動跳，改顯示按鈕）
   if (app === 'LINE' && !new URLSearchParams(location.search).has('openExternalBrowser')) {
     openInBrowser();
@@ -91,12 +137,27 @@
   // 點提示不要觸發遊戲的「點一下重來」
   box.addEventListener('pointerdown', e => e.stopPropagation());
   box.querySelector('.close').onclick = () => box.remove();
-  box.querySelector('#inapp-open').onclick = openInBrowser;
+  box.querySelector('#inapp-open').onclick = () => {
+    // 先把網址複製起來（萬一 App 擋住跳轉，可以自己貼到瀏覽器）
+    const url = location.href.replace(/[?&]openExternalBrowser=1/, '');
+    copyText(url);
+    openInBrowser();
+    // 過一下還在這個畫面，就代表 App 擋住了：告訴玩家下一步怎麼做
+    setTimeout(() => {
+      if (document.visibilityState !== 'visible') return;
+      box.innerHTML = `<b>${app}</b> 不讓遊戲自動跳出去 😢<br>`
+        + '網址已經<b>複製</b>好了，請打開 <b>Safari</b> 或 <b>Chrome</b>，在網址列<b>貼上</b>就能玩。<br>'
+        + '<div class="hint">或是點右上角（或右下角）的 <b>⋯</b>，選「在外部瀏覽器開啟」。</div>'
+        + '<button class="close" aria-label="關閉">×</button>';
+      box.querySelector('.close').onclick = () => box.remove();
+    }, 1500);
+  };
   document.body.appendChild(box);
 })();
 </script>
 <script src="world.js"></script>
 <script src="game.js"></script>
 <script src="dev.js"></script>
+<script src="fullscreen.js"></script>
 </body>
 </html>

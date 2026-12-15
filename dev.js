@@ -8,7 +8,7 @@
 
   const style = document.createElement('style');
   style.textContent = `
-    #dev { position: fixed; top: 10px; right: 10px; z-index: 10; width: 210px;
+    #dev { position: fixed; top: calc(10px + var(--safe-t)); right: calc(10px + var(--safe-r)); z-index: 10; width: 210px;
       font: 13px/1.4 "Microsoft JhengHei", "PingFang TC", sans-serif; color: #e8d2a0;
       background: rgba(20,12,10,0.9); border: 1px solid #b0402a; box-shadow: 0 0 12px rgba(200,40,20,0.3); }
     #dev .head { padding: 6px 10px; background: #5a1410; color: #ffd0b0; font-weight: bold; cursor: pointer; user-select: none; }

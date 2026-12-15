@@ -60,6 +60,13 @@ const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const hud = document.getElementById('hud');
 let W = 0, H = 0, DPR = 1;
+let SAFE = { l: 0, r: 0, b: 0 }; // 手機瀏海、底部橫條佔掉的寬度
+
+// 用一個看不見的元素量出安全範圍
+const safeProbe = document.createElement('div');
+safeProbe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;'
+  + 'padding:0 var(--safe-r) var(--safe-b) var(--safe-l)';
+document.body.appendChild(safeProbe);
 
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -71,6 +78,8 @@ function resize() {
   canvas.height = H * DPR;
   canvas.style.width = W + 'px';
   canvas.style.height = H + 'px';
+  const cs = getComputedStyle(safeProbe);
+  SAFE = { l: parseFloat(cs.paddingLeft) || 0, r: parseFloat(cs.paddingRight) || 0, b: parseFloat(cs.paddingBottom) || 0 };
 }
 window.addEventListener('resize', resize);
 if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
@@ -1255,8 +1264,8 @@ function drawHud() {
     `擊殺 ${kills}　時間 ${formatDuration(time)}`;
 
   // 生命球（左下，紅）和魔力球（右下，藍）
-  drawOrb(50, H - 50, player.hp / CONFIG.playerHp, '#1a0606', '#a01010');
-  drawOrb(W - 50, H - 50, player.mana / CONFIG.playerMana, '#06081a', '#1c3fb0');
+  drawOrb(50 + SAFE.l, H - 50 - SAFE.b, player.hp / CONFIG.playerHp, '#1a0606', '#a01010');
+  drawOrb(W - 50 - SAFE.r, H - 50 - SAFE.b, player.mana / CONFIG.playerMana, '#06081a', '#1c3fb0');
   drawXpBar();
 
   if (gameOver) {
@@ -1280,7 +1289,7 @@ function drawHud() {
 
 // 經驗條：在生命球和魔力球中間
 function drawXpBar() {
-  const x0 = 100, x1 = W - 100, y = H - 26, h = 9;
+  const x0 = 100 + SAFE.l, x1 = W - 100 - SAFE.r, y = H - 26 - SAFE.b, h = 9;
   const w = x1 - x0;
   if (w < 60) return;
   const isMax = level >= CONFIG.maxLevel;
@@ -1311,9 +1320,9 @@ function drawXpBar() {
     ? `等級 ${level}（最高等級）`
     : `等級 ${level}　經驗 ${Math.floor(xp)} / ${xpToNext(level)}（${Math.floor(ratio * 100)}%）`;
   ctx.fillStyle = '#000';
-  ctx.fillText(text, W / 2 + 1, y - 6 + 1);
+  ctx.fillText(text, (x0 + x1) / 2 + 1, y - 6 + 1);
   ctx.fillStyle = '#d9b36a';
-  ctx.fillText(text, W / 2, y - 6);
+  ctx.fillText(text, (x0 + x1) / 2, y - 6);
 }
 
 function drawOrb(x, y, ratio, bg, fill) {
