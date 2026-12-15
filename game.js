@@ -218,6 +218,53 @@ function reset() {
   while (monsters.length < CONFIG.maxMonsters && guard++ < 100) spawnPack(WORLD.clearRadius + 150);
 }
 
+// ---------- 縮放畫面：手機兩指開合，電腦用滑鼠滾輪 ----------
+const ZOOM_KEY = 'abyss-fallen-zoom';
+const ZOOM_MIN = 0.5, ZOOM_MAX = 2;
+let userZoom = 0; // 玩家調過的縮放；0 = 還沒調過，用預設值
+try { userZoom = clamp(parseFloat(localStorage.getItem(ZOOM_KEY)) || 0, 0, ZOOM_MAX); } catch (e) { /* 讀不到就用預設 */ }
+
+function viewZoom() {
+  return userZoom || (Math.min(W, H) < 600 ? 0.8 : 1);
+}
+function setZoom(z) {
+  userZoom = clamp(z, ZOOM_MIN, ZOOM_MAX);
+}
+function saveZoom() {
+  try { localStorage.setItem(ZOOM_KEY, userZoom); } catch (e) { /* 存不了就算了 */ }
+}
+
+const fingers = new Map(); // 正按在畫面上的手指
+let pinch = null;          // 開始縮放時的兩指距離和縮放值
+function fingerGap() {
+  const [a, b] = [...fingers.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y) || 1;
+}
+canvas.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'touch') return;
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  pinch = fingers.size === 2 ? { gap: fingerGap(), zoom: viewZoom() } : null;
+});
+window.addEventListener('pointermove', e => {
+  if (!fingers.has(e.pointerId)) return;
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch) setZoom(pinch.zoom * fingerGap() / pinch.gap);
+});
+for (const type of ['pointerup', 'pointercancel']) {
+  window.addEventListener(type, e => {
+    if (!fingers.delete(e.pointerId)) return;
+    if (pinch) saveZoom();
+    pinch = null;
+  });
+}
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  setZoom(viewZoom() * Math.exp(-e.deltaY * 0.001));
+  saveZoom();
+}, { passive: false });
+// iPhone：不要讓 Safari 把整個網頁放大，只縮放遊戲畫面
+document.addEventListener('gesturestart', e => e.preventDefault());
+
 // 遊戲結束後點一下重來
 window.addEventListener('pointerdown', () => {
   if (replaying) endReplay();   // 回放中：跳過回放
@@ -372,7 +419,7 @@ function drawReplayOverlay() {
   ctx.fillText('陣亡回放', W / 2, 28);
   ctx.fillStyle = '#d9b36a';
   ctx.font = '14px "Microsoft JhengHei", sans-serif';
-  ctx.fillText(remain > 0 ? `你不在的時候，法師是這樣倒下的…… 倒下前 ${remain.toFixed(1)} 秒` : '法師倒下了', W / 2, 50);
+  ctx.fillText(remain > 0 ? `你不在的時候，法師是這樣倒下的…… 倒下前 ${remain.toFixed(1)} 秒` : '法師倒下了', W / 2, 50, W - 24);
   ctx.fillStyle = '#a08a68';
   ctx.font = '12px "Microsoft JhengHei", sans-serif';
   ctx.fillText('點一下跳過', W / 2, 67);
@@ -959,7 +1006,7 @@ function collectLights() {
 function draw() {
   // 鏡頭跟著法師，爆炸時輕微震動
   const cam = toScreen(player.x, player.y);
-  const zoom = Math.min(W, H) < 600 ? 0.8 : 1;
+  const zoom = viewZoom();
   const shx = (Math.random() - 0.5) * shake * 2, shy = (Math.random() - 0.5) * shake * 2;
   camT = { s: zoom, ox: W / 2 - cam.sx * zoom + shx, oy: H / 2 - cam.sy * zoom + shy };
 
@@ -1257,6 +1304,7 @@ function drawGlowScreen(x, y, r, color) {
 }
 
 function drawHud() {
+  hud.style.marginTop = replaying ? '72px' : ''; // 回放時讓開上方的標題
   hud.innerHTML =
     `等級 ${level}` + (bestLevel > level ? `　<span style="color:#a08a68">最高紀錄 ${bestLevel}</span>` : '') + `<br>` +
     `生命 ${Math.ceil(player.hp)} / ${CONFIG.playerHp}<br>` +
@@ -1278,12 +1326,12 @@ function drawHud() {
     const d = deathInfo || { level: 1, kills, time, best: bestLevel };
     ctx.fillStyle = '#d9b36a';
     ctx.font = '18px "Microsoft JhengHei", sans-serif';
-    ctx.fillText(`這一世練到 ${d.level} 等，擊殺 ${d.kills} 隻，撐了 ${formatDuration(d.time)}`, W / 2, H / 2);
+    ctx.fillText(`這一世練到 ${d.level} 等，擊殺 ${d.kills} 隻，撐了 ${formatDuration(d.time)}`, W / 2, H / 2, W - 24);
     ctx.fillStyle = '#a08a68';
     ctx.font = '15px "Microsoft JhengHei", sans-serif';
     ctx.fillText(`最高紀錄 ${d.best} 等`, W / 2, H / 2 + 26);
     ctx.fillStyle = '#c0281c';
-    ctx.fillText('硬核模式：等級已歸零，點一下從 1 等重新開始', W / 2, H / 2 + 56);
+    ctx.fillText('硬核模式：等級已歸零，點一下從 1 等重新開始', W / 2, H / 2 + 56, W - 24);
   }
 }
 
@@ -1320,9 +1368,9 @@ function drawXpBar() {
     ? `等級 ${level}（最高等級）`
     : `等級 ${level}　經驗 ${Math.floor(xp)} / ${xpToNext(level)}（${Math.floor(ratio * 100)}%）`;
   ctx.fillStyle = '#000';
-  ctx.fillText(text, (x0 + x1) / 2 + 1, y - 6 + 1);
+  ctx.fillText(text, (x0 + x1) / 2 + 1, y - 6 + 1, w);
   ctx.fillStyle = '#d9b36a';
-  ctx.fillText(text, (x0 + x1) / 2, y - 6);
+  ctx.fillText(text, (x0 + x1) / 2, y - 6, w);
 }
 
 function drawOrb(x, y, ratio, bg, fill) {

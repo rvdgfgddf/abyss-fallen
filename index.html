@@ -36,20 +36,6 @@
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
   #toast b { color: #ffcf7a; font-size: 20px; }
   #toast small { color: #a08a68; }
-  /* 在 LINE / Messenger / Instagram 內建瀏覽器裡的提示 */
-  #inapp {
-    position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 20;
-    width: min(92vw, 420px); box-sizing: border-box; padding: 10px 34px 10px 14px;
-    font: 14px/1.5 "Microsoft JhengHei", "PingFang TC", sans-serif; color: #e8d2a0;
-    background: rgba(24,14,10,0.94); border: 1px solid #a0602a; border-radius: 6px;
-    box-shadow: 0 0 16px rgba(0,0,0,0.6);
-  }
-  #inapp b { color: #ffcf7a; }
-  #inapp .hint { margin-top: 6px; font-size: 12px; color: #a08a68; }
-  #inapp button { margin-top: 6px; padding: 5px 12px; font: inherit; color: #fff;
-    background: #8a3a18; border: 1px solid #d0783a; border-radius: 4px; }
-  #inapp .close { position: absolute; top: 4px; right: 6px; margin: 0; padding: 2px 8px;
-    background: none; border: none; color: #a08a68; font-size: 18px; }
   /* 全螢幕按鈕（只在手機、平板上出現） */
   #fs {
     position: fixed; top: calc(10px + var(--safe-t)); right: calc(12px + var(--safe-r)); z-index: 5;
@@ -57,20 +43,6 @@
     color: #d9b36a; background: rgba(20,14,10,0.75); border: 1px solid #6a4a2a; border-radius: 4px;
   }
   #fs[hidden] { display: none; }
-  #fshelp {
-    position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center;
-    background: rgba(0,0,0,0.7);
-  }
-  #fshelp > div {
-    box-sizing: border-box; width: min(90vw, 460px); max-height: 92vh; overflow-y: auto; touch-action: pan-y;
-    padding: 14px 18px; font: 15px/1.6 "Microsoft JhengHei", "PingFang TC", sans-serif; color: #e8d2a0;
-    background: #18100b; border: 1px solid #a0602a; border-radius: 6px;
-  }
-  #fshelp b { color: #ffcf7a; }
-  #fshelp ol { margin: 6px 0; padding-left: 22px; }
-  #fshelp small { display: block; color: #b89c74; }
-  #fshelp button { margin-top: 10px; padding: 7px 18px; font: inherit; color: #fff;
-    background: #8a3a18; border: 1px solid #d0783a; border-radius: 4px; }
 </style>
 </head>
 <body>
@@ -78,82 +50,12 @@
 <div id="hud"></div>
 <div id="toast"></div>
 <script>
-// 偵測是不是在 LINE / Messenger / Instagram 的內建瀏覽器裡（這些常常不能轉橫向），
-// 盡量自動改用手機的瀏覽器（Safari / Chrome）開啟
-(function () {
-  const ua = navigator.userAgent;
-  let app = null;
-  if (/\bLine\//i.test(ua)) app = 'LINE';
-  else if (/FBAN|FBAV|FB_IAB|Messenger/i.test(ua)) app = 'Messenger / Facebook';
-  else if (/Instagram/i.test(ua)) app = 'Instagram';
-  if (!app) return;
-  const ios = /iPhone|iPad|iPod/i.test(ua);
-  const android = /Android/i.test(ua);
-
-  // 用手機的瀏覽器打開這個網頁
-  function openInBrowser() {
-    if (app === 'LINE') {
-      // LINE 的功能：網址加上 openExternalBrowser=1 會改用手機的瀏覽器開
-      const u = new URL(location.href);
-      u.searchParams.set('openExternalBrowser', '1');
-      location.href = u.toString();
-    } else if (ios) {
-      // iPhone（iOS 17 以後）：x-safari-https:// 會叫 Safari 打開
-      location.href = 'x-safari-' + location.href;
-    } else if (android) {
-      // Android：用 intent 叫 Chrome 打開
-      location.href = 'intent://' + location.host + location.pathname + location.search
-        + '#Intent;scheme=https;package=com.android.chrome;end';
-    }
-  }
-
-  // 複製文字（新舊瀏覽器都能用）
-  function copyText(text) {
-    try { navigator.clipboard.writeText(text).catch(() => fallbackCopy(text)); }
-    catch (e) { fallbackCopy(text); }
-  }
-  function fallbackCopy(text) {
-    const t = document.createElement('textarea');
-    t.value = text;
-    t.style.position = 'fixed'; t.style.opacity = '0';
-    document.body.appendChild(t);
-    t.select();
-    try { document.execCommand('copy'); } catch (e) { /* 複製不了就算了 */ }
-    t.remove();
-  }
-
-  // LINE：直接自動跳到瀏覽器（如果已經試過一次還在 LINE 裡，就不再自動跳，改顯示按鈕）
-  if (app === 'LINE' && !new URLSearchParams(location.search).has('openExternalBrowser')) {
-    openInBrowser();
-    return;
-  }
-
-  const box = document.createElement('div');
-  box.id = 'inapp';
-  box.innerHTML = `你正在 <b>${app}</b> 裡開啟遊戲，畫面可能無法轉成橫向。<br>`
-    + '<button id="inapp-open">用瀏覽器開啟</button>'
-    + '<div class="hint">按了沒反應的話：點右上角（或右下角）的 <b>⋯</b>，選「在瀏覽器中開啟」。</div>'
-    + '<button class="close" aria-label="關閉">×</button>';
-  // 點提示不要觸發遊戲的「點一下重來」
-  box.addEventListener('pointerdown', e => e.stopPropagation());
-  box.querySelector('.close').onclick = () => box.remove();
-  box.querySelector('#inapp-open').onclick = () => {
-    // 先把網址複製起來（萬一 App 擋住跳轉，可以自己貼到瀏覽器）
-    const url = location.href.replace(/[?&]openExternalBrowser=1/, '');
-    copyText(url);
-    openInBrowser();
-    // 過一下還在這個畫面，就代表 App 擋住了：告訴玩家下一步怎麼做
-    setTimeout(() => {
-      if (document.visibilityState !== 'visible') return;
-      box.innerHTML = `<b>${app}</b> 不讓遊戲自動跳出去 😢<br>`
-        + '網址已經<b>複製</b>好了，請打開 <b>Safari</b> 或 <b>Chrome</b>，在網址列<b>貼上</b>就能玩。<br>'
-        + '<div class="hint">或是點右上角（或右下角）的 <b>⋯</b>，選「在外部瀏覽器開啟」。</div>'
-        + '<button class="close" aria-label="關閉">×</button>';
-      box.querySelector('.close').onclick = () => box.remove();
-    }, 1500);
-  };
-  document.body.appendChild(box);
-})();
+// 從 LINE 打開時，自動改用手機的瀏覽器開啟（LINE 的功能，不會跳任何提示）
+if (/\bLine\//i.test(navigator.userAgent) && !new URLSearchParams(location.search).has('openExternalBrowser')) {
+  const u = new URL(location.href);
+  u.searchParams.set('openExternalBrowser', '1');
+  location.replace(u.toString());
+}
 </script>
 <script src="world.js"></script>
 <script src="game.js"></script>
