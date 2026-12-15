@@ -49,8 +49,10 @@ if (/\bLine\//i.test(navigator.userAgent) && !new URLSearchParams(location.searc
   location.replace(u.toString());
 }
 </script>
-<script src="world.js"></script>
-<script src="game.js"></script>
-<script src="dev.js"></script>
+<!-- 每次更新程式就把 v 加 1，瀏覽器才不會新舊混用 -->
+<script src="world.js?v=15"></script>
+<script src="game.js?v=15"></script>
+<script src="equipment.js?v=15"></script>
+<script src="dev.js?v=15"></script>
 </body>
 </html>

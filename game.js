@@ -100,8 +100,7 @@ function toScreen(x, y) {
 const MAP_SIZE = CONFIG.mapTiles * CONFIG.tile;
 // 場景（泥土地、草叢、墓碑）在 world.js 裡產生
 const world = buildWorld(MAP_SIZE);
-const groundPattern = ctx.createPattern(world.groundTex, 'repeat');
-groundPattern.setTransform(new DOMMatrix().scale(GROUND_TEX_WORLD / GROUND_TEX_PX));
+let groundPattern = null; // 地面圖片載好之後才建立
 
 // 從 (ax, ay) 到 (bx, by) 的直線上，最先擋住的墓碑（沒有就回傳 null）
 // pad = 東西本身的半徑，火球約 6
@@ -1010,10 +1009,10 @@ function drawGroundSprite(img, x, y, r, alpha) {
 // 光照的做法：先把整個場景畫好，再蓋上一張「光照圖」相乘。
 // 光照圖平常很暗（環境光），只有火球、法杖、爆炸附近是亮的。
 const LIGHT = {
-  ambient: 'rgb(62,64,84)', // 環境光（月光）：數字越小場景越暗，偏一點冷藍色
+  ambient: 'rgb(98,102,124)', // 環境光（月光）：數字越小場景越暗，偏一點冷藍色
   scale: 0.5,               // 光照圖解析度（0.5 = 一半，比較省效能）
-  fireball: 260,            // 火球照亮的範圍
-  staff: 150,               // 法杖照亮的範圍
+  fireball: 330,            // 火球照亮的範圍
+  staff: 230,               // 法杖照亮的範圍
   explosion: 320,           // 爆炸瞬間照亮的範圍
 };
 const lightCanvas = document.createElement('canvas');
@@ -1044,7 +1043,7 @@ function staffTip() {
 function collectLights() {
   const out = [];
   const flick = 0.9 + Math.random() * 0.1;
-  out.push({ x: player.x, y: player.y, r: LIGHT.staff, a: (player.hp > 0 ? 0.55 : 0.45) * flick });
+  out.push({ x: player.x, y: player.y, r: LIGHT.staff, a: (player.hp > 0 ? 0.65 : 0.45) * flick });
   for (const f of fireballs) out.push({ x: f.x, y: f.y, r: LIGHT.fireball, a: 1.0 * flick });
   for (const l of lights) {
     const k = l.life / l.max;
@@ -1240,7 +1239,11 @@ function drawMap(cam, zoom) {
   const R = (W / 2 + H) / zoom + 150; // 畫面看得到的範圍
   const x0 = clamp(player.x - R, 0, MAP_SIZE), x1 = clamp(player.x + R, 0, MAP_SIZE);
   const y0 = clamp(player.y - R, 0, MAP_SIZE), y1 = clamp(player.y + R, 0, MAP_SIZE);
-  ctx.fillStyle = groundPattern;
+  if (!groundPattern && world.ground.tex) {
+    groundPattern = ctx.createPattern(world.ground.tex, 'repeat');
+    groundPattern.setTransform(new DOMMatrix().scale(world.ground.scale));
+  }
+  ctx.fillStyle = groundPattern || '#4a3a2c';
   ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
   // 濕泥、青苔斑塊（讓重複的地面材質看不出來）
   for (const d of world.decals) {
@@ -1253,10 +1256,125 @@ function drawMap(cam, zoom) {
     ctx.restore();
   }
   ctx.restore();
+  // 躺在地上的枯枝
+  for (const p of world.sticks) {
+    const s = toScreen(p.x, p.y);
+    if (Math.abs(s.sx - cam.sx) < W / 2 / zoom + 120 && Math.abs(s.sy - cam.sy) < H / 2 / zoom + 80) drawProp(p, s);
+  }
+}
+
+// ---------- 風 ----------
+const WIND = {
+  calm: 0.45,      // 平常微微晃動的強度
+  gust: 0.7,       // 一陣風吹過時多加的強度
+  gustEvery: 11,   // 大約幾秒一陣風
+  sway: 0.15,      // 葉子左右歪斜的幅度
+  bob: 0.11,       // 葉尖上下擺動的幅度
+};
+
+// 畫面座標 (sx, sy) 這個位置現在的風有多強（0~1）；風從左邊吹到右邊
+function gustAt(sx, sy, t) {
+  const a = Math.sin(t * 6.283 / WIND.gustEvery - sx * 0.0035 + Math.sin(sy * 0.004) * 0.8);
+  const b = Math.sin(t * 6.283 / (WIND.gustEvery * 0.43) - sx * 0.006 + sy * 0.002);
+  return Math.pow(Math.max(0, a * 0.8 + b * 0.2), 2);
+}
+
+// 火球爆炸的氣浪：從爆炸點往外擴散，草被吹倒後像彈簧一樣慢慢彈回來
+const BLAST = {
+  radius: 42,      // 氣浪吹得到的距離（火球傷害範圍是 50）
+  speed: 480,      // 氣浪往外擴散的速度
+  power: 1.1,      // 吹倒的幅度
+  settle: 2.8,     // 彈回來的快慢（越大越快停）
+  wobble: 4.6,     // 來回晃的快慢
+  time: 1.6,       // 幾秒後完全恢復
+};
+
+// 地上 (x, y) 這一點現在被氣浪往哪裡推（畫面方向），用焦痕得知爆炸的位置和經過時間
+function blastAt(x, y) {
+  let bx = 0, by = 0, flat = 0;
+  for (const b of scorches) {
+    const age = b.max - b.life;
+    if (age > BLAST.time) continue;
+    const dx = x - b.x, dy = y - b.y, d = Math.hypot(dx, dy);
+    if (d > BLAST.radius) continue;
+    const a = age - d / BLAST.speed; // 氣浪吹到這裡之後過了多久
+    if (a <= 0) continue;
+    const near = 1 - (d / BLAST.radius) ** 2; // 越靠邊緣越弱，不會有明顯的界線
+    const fade = 1 - age / BLAST.time;
+    const f = near * Math.min(1, a / 0.07) * Math.exp(-a * BLAST.settle) * Math.cos(a * BLAST.wobble) * fade * BLAST.power;
+    const v = toScreen(dx, dy), len = Math.hypot(v.sx, v.sy) + 12;
+    bx += v.sx / len * f;
+    by += v.sy / len * f;
+    flat += Math.abs(f);
+  }
+  const lim = 0.85, n = Math.hypot(bx, by);
+  if (n > lim) { bx *= lim / n; by *= lim / n; } // 連續爆炸也不會歪過頭
+  return { bx, by, flat: Math.min(0.35, flat * 0.35) };
+}
+
+const NO_BLAST = { bx: 0, by: 0, flat: 0 };
+
+// 這層葉子在地上的大概位置：大叢的蕨類只有靠近爆炸那一側的葉子會被吹動
+function layerBlast(p, l) {
+  const sx = (l.w / 2 - l.ax) * p.scale * 1.5, sy = (l.h / 2 - l.ay) * p.scale * 0.9; // 靠近葉尖的位置
+  return blastAt(p.x + sy + sx / 2, p.y + sy - sx / 2);
+}
+
+// 每層葉子以根部為支點，各自用不同的快慢搖
+function drawPlant(p, s, t) {
+  const sp = p.spr, k = p.scale;
+  const gust = gustAt(s.sx, s.sy, t) * WIND.gust;
+  const power = WIND.calm + gust;
+  const seed = p.x * 0.37 + p.y * 0.71; // 每叢的時間差
+  // 附近最近有沒有爆炸（沒有就不用每層都算）
+  const hit = scorches.some(b => b.max - b.life < BLAST.time && Math.hypot(p.x - b.x, p.y - b.y) < BLAST.radius + 90 * k);
+  ctx.save();
+  ctx.translate(s.sx, s.sy);
+  ctx.scale(k, k);
+  const sh = sp.shadow;
+  if (sh) ctx.drawImage(sh.c, -sh.ax, -sh.ay, sh.w, sh.h);
+  for (let i = 0; i < sp.layers.length; i++) {
+    const l = sp.layers[i];
+    const blast = hit ? layerBlast(p, l) : NO_BLAST;
+    const osc = Math.sin(t * (1.45 + i * 0.23) + seed + i * 1.9) * 0.75
+      + Math.sin(t * (3.7 + i * 0.5) + seed * 1.7 + i) * 0.25 * (0.4 + gust);
+    const lean = (osc * power + gust * 0.9) * WIND.sway + blast.bx; // 陣風時整體往右倒
+    const nod = Math.sin(t * (1.2 + i * 0.31) + seed * 1.3 + i * 2.4) * power * WIND.bob;
+    // 往左、往右伸的葉子：葉尖上下擺；前面的葉子在根部下方，方向要反過來
+    const tilt = l.part === 'l' || l.part === 'r' ? nod + blast.bx * 0.6 : nod * 0.3;
+    const shear = l.part === 'f' ? lean * 1.5 : -lean;
+    // 往畫面上方吹時後面的葉子拉長、前面的縮短，往下吹則相反；整體也會被壓低一點
+    const stretch = (l.part === 'f' ? 1 + nod * 0.8 + blast.by * 0.7 : 1 + nod * 0.4 - blast.by * 0.5) * (1 - blast.flat);
+    ctx.save();
+    ctx.transform(1, tilt, shear, stretch, 0, 0);
+    ctx.drawImage(l.c, -l.ax, -l.ay, l.w, l.h);
+    ctx.restore();
+  }
+  ctx.restore();
 }
 
 function drawProp(p, s) {
   const sp = p.spr, k = p.scale;
+  if (p.type === 'fern' || p.type === 'grass') {
+    if (!sp.layers) return; // 圖片還沒載好
+    if (p.type === 'fern') {
+      // 蕨類擋住法師或怪物時，慢慢變半透明
+      const depth = p.x + p.y;
+      const x = s.sx + sp.x0 * k, y = s.sy + sp.y0 * k, w = (sp.x1 - sp.x0) * k, h = (sp.y1 - sp.y0) * k;
+      const covers = e => {
+        if (e.x + e.y > depth) return false;
+        const q = toScreen(e.x, e.y);
+        return q.sx > x && q.sx < x + w && q.sy > y - 6 && q.sy - 34 < y + h * 0.85;
+      };
+      const target = covers(player) || monsters.some(covers) ? 0.12 : 1;
+      p.alpha += (target - p.alpha) * 0.12;
+      ctx.globalAlpha = p.alpha;
+    }
+    drawPlant(p, s, performance.now() / 1000);
+    ctx.globalAlpha = 1;
+    return;
+  }
+  if (!sp.c) return; // 圖片還沒載好
   ctx.drawImage(sp.c, s.sx - sp.ax * k, s.sy - sp.ay * k, sp.w * k, sp.h * k);
 }
 
@@ -1361,13 +1479,11 @@ function drawHud() {
   hud.style.marginTop = replaying ? '72px' : ''; // 回放時讓開上方的標題
   hud.innerHTML =
     `等級 ${level}` + (bestLevel > level ? `　<span style="color:#a08a68">最高紀錄 ${bestLevel}</span>` : '') + `<br>` +
-    `生命 ${Math.ceil(player.hp)} / ${CONFIG.playerHp}<br>` +
-    `魔力 ${Math.floor(player.mana)} / ${CONFIG.playerMana}<br>` +
     `擊殺 ${kills}　時間 ${formatDuration(time)}`;
 
   // 生命球（左下，紅）和魔力球（右下，藍）
-  drawOrb(50 + SAFE.l, H - 50 - SAFE.b, player.hp / CONFIG.playerHp, '#1a0606', '#a01010');
-  drawOrb(W - 50 - SAFE.r, H - 50 - SAFE.b, player.mana / CONFIG.playerMana, '#06081a', '#1c3fb0');
+  drawOrb(50 + SAFE.l, H - 50 - SAFE.b, Math.ceil(player.hp), CONFIG.playerHp, '#1a0606', '#a01010');
+  drawOrb(W - 50 - SAFE.r, H - 50 - SAFE.b, Math.floor(player.mana), CONFIG.playerMana, '#06081a', '#1c3fb0');
   drawXpBar();
 
   if (gameOver) {
@@ -1427,9 +1543,9 @@ function drawXpBar() {
   ctx.fillText(text, (x0 + x1) / 2, y - 6, w);
 }
 
-function drawOrb(x, y, ratio, bg, fill) {
+function drawOrb(x, y, value, max, bg, fill) {
   const r = 34;
-  ratio = Math.max(0, Math.min(1, ratio));
+  const ratio = clamp(value / max, 0, 1);
   ctx.fillStyle = bg;
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
   ctx.save();
@@ -1439,6 +1555,16 @@ function drawOrb(x, y, ratio, bg, fill) {
   ctx.restore();
   ctx.strokeStyle = '#8a6a3a'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+  // 數字放在球的正上方，不和球重疊
+  const text = `${value} / ${max}`;
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 15px "Microsoft JhengHei", "PingFang TC", sans-serif';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+  ctx.strokeText(text, x, y - r - 10);
+  ctx.fillStyle = '#e8d2a0';
+  ctx.fillText(text, x, y - r - 10);
 }
 
 // ---------- 小工具 ----------
