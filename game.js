@@ -14,6 +14,7 @@ const CONFIG = {
 
   playerSpeed: 120,        // 法師走路速度
   playerHp: 100,
+  hpRegen: 0.2,            // 每秒自動回復多少生命（0.2 = 每 5 秒回 1 點，很慢）
   playerMana: 100,         // 魔力上限
   manaRegen: 10,           // 每秒自動回復多少魔力（越大越好打）
   fireballCost: 15,        // 放一次火球要花多少魔力
@@ -200,6 +201,8 @@ function reset() {
     x: MAP_SIZE / 2, y: MAP_SIZE / 2,
     hp: CONFIG.playerHp, mana: CONFIG.playerMana, castTimer: 0, facing: 0, walking: false, hurtFlash: 0,
     waypoint: null, waypointTimer: 0, // 探索地圖時要去的地方
+    spot: null,                       // 被墓碑擋住時，決定要走過去的位置
+    stuckX: 0, stuckY: 0, stuckTime: 0, // 用來發現自己卡在原地
   };
   monsters = [];
   fireballs = [];
@@ -498,6 +501,7 @@ function tick() {
         const estKills = Math.floor(r.estimated * killRate() * CONFIG.awayEfficiency);
         kills += estKills;
         time += r.estimated;
+        player.hp = Math.min(CONFIG.playerHp, player.hp + CONFIG.hpRegen * r.estimated); // 這段時間也會回血
         gainXp(estKills * CONFIG.monsterXp, true);
       }
       showAwayReport(r.away, kills - r.killsBefore, r.capped, r.levelBefore);
@@ -544,6 +548,9 @@ function saveGame() {
     level, xp, bestLevel,
     kills: gameOver ? 0 : kills,
     time: gameOver ? 0 : time,
+    // 目前的生命和魔力：重新整理不會補滿（死了就是新的一世，從滿血開始）
+    hp: gameOver ? CONFIG.playerHp : player.hp,
+    mana: gameOver ? CONFIG.playerMana : player.mana,
     rateSeconds, rateKills,   // 打怪速度（離開太久時估算用）
     lastSeen: Date.now(),     // 最後一次存檔的時間
   };
@@ -559,6 +566,9 @@ function loadGame() {
   xp = Math.max(0, data.xp || 0);
   kills = Math.max(0, data.kills || 0);
   time = Math.max(0, data.time || 0);
+  // 舊存檔沒有記生命和魔力，就當作是滿的
+  if (data.hp > 0) player.hp = Math.min(CONFIG.playerHp, data.hp);
+  if (data.mana >= 0) player.mana = Math.min(CONFIG.playerMana, data.mana);
   rateSeconds = Math.max(0, data.rateSeconds || 0);
   rateKills = Math.max(0, data.rateKills || 0);
   // 從上次存檔的時間開始算：關掉網頁這段期間，法師也在掛機（最多算 8 小時）
@@ -607,6 +617,8 @@ function update(dt) {
   player.walking = false;
   // 魔力慢慢回復
   player.mana = Math.min(CONFIG.playerMana, player.mana + CONFIG.manaRegen * dt);
+  // 生命也會回復，但是慢很多
+  player.hp = Math.min(CONFIG.playerHp, player.hp + CONFIG.hpRegen * dt);
 
   // 法師看得到的怪（視野內），由近到遠
   const seen = monsters
@@ -624,17 +636,18 @@ function update(dt) {
       player.mana -= CONFIG.fireballCost;
       player.castTimer = CONFIG.castCooldown;
     }
-  } else if (inRange.length) {
-    // 範圍內的怪都被墓碑擋住：往旁邊走幾步，找到打得到的角度
-    const m = inRange[0];
-    const g = blockingGrave(player.x, player.y, m.x, m.y, 6);
-    const a = Math.atan2(m.y - player.y, m.x - player.x);
-    const ux = Math.cos(a), uy = Math.sin(a);
-    // 墓碑在射擊線的哪一邊，就往另一邊走
-    const side = ux * (g.y - player.y) - uy * (g.x - player.x) > 0 ? -1 : 1;
-    moveWithSteering(player, -uy * side, ux * side, CONFIG.playerSpeed * dt, 12);
+    player.spot = null;
+  } else if (player.spot || inRange.length) {
+    // 範圍內的怪都被墓碑擋住：選一個打得到的位置，決定了就走到底，不要走到一半又改變主意
+    if (!player.spot) player.spot = findFiringSpot(inRange[0]) || findEscapeSpot();
+    const sp = player.spot;
+    sp.timer -= dt;
+    const a = Math.atan2(sp.y - player.y, sp.x - player.x);
+    moveWithSteering(player, Math.cos(a), Math.sin(a), CONFIG.playerSpeed * dt, 12);
     player.facing = a;
     player.walking = true;
+    player.waypoint = null;
+    if (sp.timer <= 0 || dist(player, sp) < 8) player.spot = null; // 到了（或走太久）就重新判斷
   } else if (seen.length) {
     // 看到怪了，但還打不到：走過去
     const m = seen[0];
@@ -660,6 +673,15 @@ function update(dt) {
   player.x = clamp(player.x, 10, MAP_SIZE - 10);
   player.y = clamp(player.y, 10, MAP_SIZE - 10);
   player.hurtFlash = Math.max(0, player.hurtFlash - dt);
+
+  // 保險：一直在走卻沒離開原地，就換個方向走開
+  if (!player.walking || Math.hypot(player.x - player.stuckX, player.y - player.stuckY) > 40) {
+    player.stuckX = player.x; player.stuckY = player.y; player.stuckTime = 0;
+  } else if ((player.stuckTime += dt) > 2.5) {
+    player.spot = findEscapeSpot();
+    player.waypoint = null;
+    player.stuckTime = 0;
+  }
 
   // 怪物
   for (const m of monsters) {
@@ -749,6 +771,38 @@ function update(dt) {
     emitBlood(m);
     return false;
   });
+}
+
+// 這個位置能不能站（在地圖內、不在墓碑上）
+function canStand(x, y) {
+  return x > 30 && y > 30 && x < MAP_SIZE - 30 && y < MAP_SIZE - 30
+    && !world.graves.some(g => Math.hypot(g.x - x, g.y - y) < g.r + 16);
+}
+
+// 找一個打得到 m 的位置：在怪物四周試一圈，挑離法師最近、走得過去的
+function findFiringSpot(m) {
+  let best = null, bestD = Infinity;
+  for (const r of [220, 180, 140]) {
+    for (let i = 0; i < 24; i++) {
+      const a = i / 24 * Math.PI * 2;
+      const x = m.x + Math.cos(a) * r, y = m.y + Math.sin(a) * r;
+      if (!canStand(x, y) || blockingGrave(x, y, m.x, m.y, 12)) continue;
+      let d = Math.hypot(x - player.x, y - player.y);
+      if (blockingGrave(player.x, player.y, x, y, 12)) d += 200; // 路上有墓碑要繞，盡量不選
+      if (d < bestD) { bestD = d; best = { x, y, timer: 5 }; }
+    }
+  }
+  return best;
+}
+
+// 脫困：隨便挑一個走得過去的方向離開
+function findEscapeSpot() {
+  for (let i = 0; i < 30; i++) {
+    const a = Math.random() * Math.PI * 2, r = rand(90, 180);
+    const x = player.x + Math.cos(a) * r, y = player.y + Math.sin(a) * r;
+    if (canStand(x, y) && !blockingGrave(player.x, player.y, x, y, 11)) return { x, y, timer: 3 };
+  }
+  return { x: MAP_SIZE / 2, y: MAP_SIZE / 2, timer: 3 };
 }
 
 function castFireball(target) {

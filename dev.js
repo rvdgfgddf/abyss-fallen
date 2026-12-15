@@ -80,6 +80,16 @@
     recordFrame();
     deathReplay = recFrames.slice();
   });
+  // 扣血：跟被怪打到一樣，扣到 0 就會死（無敵時也照扣，方便測試）
+  const hurt = n => button('扣 ' + n + ' 血', () => {
+    if (!alive()) return;
+    player.hp -= n;
+    player.hurtFlash = 0.2;
+    addText(player.x, player.y, '-' + n, '#ff5544');
+    if (player.hp <= 0) onDeath();
+  });
+  hurt(10);
+  hurt(50);
   button('回滿血', () => {
     if (!alive()) return;
     player.hp = CONFIG.playerHp;
