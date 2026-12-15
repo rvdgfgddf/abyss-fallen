@@ -6,13 +6,13 @@
 
 const WORLD = {
   seed: 20261214,     // 地圖種子：同一個數字每次都會長出一樣的地圖
-  graves: 28,         // 墓碑數量
-  ferns: 400,         // 蕨類數量
+  graves: 112,        // 墓碑數量
+  ferns: 1600,        // 蕨類數量
   fernGap: 50,        // 蕨類之間的最小距離
-  grassTufts: 330,    // 雜草數量
-  sticks: 46,         // 枯枝數量
+  grassTufts: 1320,   // 雜草數量
+  sticks: 184,        // 枯枝數量
   pathWidth: 85,      // 泥土小徑的寬度（中心到路邊）
-  decals: 90,         // 地上的濕泥、青苔斑塊數量
+  decals: 360,        // 地上的濕泥、青苔斑塊數量
   clearRadius: 170,   // 出生點附近留一塊空地
 };
 
@@ -25,6 +25,28 @@ function makeRng(seed) {
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// 把東西依位置分格放好，之後只要看附近幾格，地圖再大也不會變慢
+function makeGrid(mapSize, cell) {
+  const n = Math.ceil(mapSize / cell);
+  const cells = Array.from({ length: n * n }, () => []);
+  const at = v => Math.max(0, Math.min(n - 1, Math.floor(v / cell)));
+  return {
+    add(o) { cells[at(o.y) * n + at(o.x)].push(o); },
+    // 這個範圍碰到的格子裡，有沒有東西符合 test（找到就停）
+    some(x0, y0, x1, y1, test) {
+      const i1 = at(x1), j1 = at(y1);
+      for (let j = at(y0); j <= j1; j++) {
+        for (let i = at(x0); i <= i1; i++) {
+          for (const o of cells[j * n + i]) if (test(o)) return true;
+        }
+      }
+      return false;
+    },
+    // (x, y) 附近 r 以內的格子
+    near(x, y, r, test) { return this.some(x - r, y - r, x + r, y + r, test); },
   };
 }
 
@@ -503,12 +525,16 @@ function plantSprites(kind, count, parts, fallback) {
   });
 }
 
-// 離最近的小徑中心有多遠：兩條彎彎的路在地圖中央交叉
+// 離最近的小徑中心有多遠：幾條彎彎的路，直的和橫的互相交叉
+// [離地圖中央多遠, 彎的幅度, 彎的長短, 從哪裡開始彎]
+const PATHS_X = [[-1080, 170, 330, 1.2], [0, 230, 290, 0], [1010, 190, 350, 2.6]];
+const PATHS_Y = [[-990, 180, 310, 0.7], [0, 260, 340, 0], [1100, 160, 300, 3.4]];
 function pathDistance(x, y, mapSize) {
-  const c = mapSize / 2;
-  const a = Math.abs(y - c - 230 * Math.sin((x - c) / 290)) / 1.28;
-  const b = Math.abs(x - c - 260 * Math.sin((y - c) / 340)) / 1.26;
-  return Math.min(a, b);
+  const u = x - mapSize / 2, v = y - mapSize / 2;
+  let best = Infinity;
+  for (const [off, amp, len, ph] of PATHS_X) best = Math.min(best, Math.abs(v - off - amp * Math.sin(u / len + ph)) / 1.27);
+  for (const [off, amp, len, ph] of PATHS_Y) best = Math.min(best, Math.abs(u - off - amp * Math.sin(v / len + ph)) / 1.27);
+  return best;
 }
 
 // ---------- 建立整個世界 ----------
@@ -536,17 +562,19 @@ function buildWorld(mapSize) {
   // 大部分是綠的蕨類，偶爾幾叢枯紅的
   const pickFern = () => fernSprites[Math.floor(rng() < 0.82 ? rng() * 5 : 5 + rng() * 3)];
   const props = [];
+  const graveGrid = makeGrid(mapSize, 160), fernGrid = makeGrid(mapSize, 100);
 
   // 墓碑：不放在路中間
   const graves = [];
   let tries = 0;
-  while (graves.length < WORLD.graves && tries++ < 5000) {
+  while (graves.length < WORLD.graves && tries++ < 20000) {
     const x = 80 + rng() * (mapSize - 160), y = 80 + rng() * (mapSize - 160);
     if (nearCenter(x, y, WORLD.clearRadius + 40) || pathDistance(x, y, mapSize) < WORLD.pathWidth + 10) continue;
-    if (graves.some(gv => Math.hypot(gv.x - x, gv.y - y) < 130)) continue;
+    if (graveGrid.near(x, y, 130, gv => Math.hypot(gv.x - x, gv.y - y) < 130)) continue;
     const scale = 0.85 + rng() * 0.3;
     const gv = { type: 'grave', x, y, spr: pick(graveSprites), scale, r: 15 * scale };
     graves.push(gv);
+    graveGrid.add(gv);
     props.push(gv);
   }
 
@@ -561,11 +589,12 @@ function buildWorld(mapSize) {
     // 用緩慢起伏的數值決定哪裡茂密、哪裡是空地
     const lush = Math.sin(x / 97 + 1.3) + Math.sin(y / 113 + 4.1) + Math.sin((x + y) / 151);
     if (lush < 0 && rng() < 0.93) continue;
-    if (ferns.some(f => Math.hypot(f.x - x, f.y - y) < WORLD.fernGap)) continue;
+    if (fernGrid.near(x, y, WORLD.fernGap, f => Math.hypot(f.x - x, f.y - y) < WORLD.fernGap)) continue;
     // 墓碑正前方不要被蓋住
-    if (graves.some(gv => { const k = x + y - gv.x - gv.y, s = x - y - gv.x + gv.y; return k > -15 && k < 110 && Math.abs(s) < 70; })) continue;
+    if (graveGrid.near(x, y, 100, gv => { const k = x + y - gv.x - gv.y, s = x - y - gv.x + gv.y; return k > -15 && k < 110 && Math.abs(s) < 70; })) continue;
     const f = { type: 'fern', alpha: 1, x, y, spr: pickFern(), scale: 0.65 + rng() * 0.5 };
     ferns.push(f);
+    fernGrid.add(f);
     props.push(f);
     // 蕨類下面的泥土比較暗，看起來才像長在地上
     if (rng() < 0.4) decals.push({ img: mossBlob, x, y, size: 190 + rng() * 120, rot: rng() * 6.28, a: 0.9 });
@@ -608,5 +637,7 @@ function buildWorld(mapSize) {
     });
   }
 
-  return { ground, decals, props, graves, sticks };
+  const propGrid = makeGrid(mapSize, 200);
+  for (const p of props) propGrid.add(p);
+  return { ground, decals, props, propGrid, graves, graveGrid, sticks };
 }

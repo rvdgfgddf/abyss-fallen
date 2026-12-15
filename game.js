@@ -9,7 +9,7 @@ const DEV = { god: false, damageMul: 1, speed: 1 }; // 無敵、怪物傷害倍�
 
 // ---------- 可調整的數值（想改手感就改這裡） ----------
 const CONFIG = {
-  mapTiles: 30,            // 地圖大小（格數，正方形）
+  mapTiles: 60,            // 地圖大小（格數，正方形）
   tile: 64,                // 每格大小（世界單位）
 
   playerSpeed: 120,        // 法師走路速度
@@ -25,7 +25,7 @@ const CONFIG = {
   fireballDamage: 20,
   fireballRadius: 50,      // 爆炸範圍
 
-  sightRange: 380,         // 法師的視野：這個距離內的怪才「看得到」
+  sightRange: 380,         // 法師的視野：這個距離內的怪才看得到、才打得到，外面是迷霧
 
   monsterHp: 40,
   monsterSpeed: 45,        // 怪物追人的速度（慢）
@@ -37,10 +37,12 @@ const CONFIG = {
   packAlertRange: 170,     // 一隻怪被打，附近這個距離內的同伴也會一起衝過來
   leashRange: 650,         // 追太遠（離自己地盤超過這個距離）就放棄，回去閒晃
 
-  maxMonsters: 26,         // 地圖上最多同時有幾隻怪
+  sleepRange: 900,         // 離法師比這更遠、沒在追人的怪先睡著，不用計算（遠大於視野，看不出來）
+  maxMonsters: 155,        // 地圖上最多同時有幾隻怪
   packSizeMin: 2,          // 怪物一小群幾隻
   packSizeMax: 4,
-  respawnInterval: 6,      // 怪物變少時，每幾秒在遠處長出一群新的
+  packSpread: 2,           // 每群怪彼此隔開的程度（越大越平均、越安全，1 = 完全隨機，很容易一次引來好幾群）
+  respawnInterval: 1.5,     // 怪物變少時，每幾秒在遠處長出一群新的
   respawnMinDistance: 650, // 新的怪物至少離法師多遠（不會突然出現在眼前）
 
   // 等級（只是看著角色慢慢升等，不會改變任何能力）
@@ -108,12 +110,13 @@ function blockingGrave(ax, ay, bx, by, pad) {
   const dx = bx - ax, dy = by - ay;
   const len2 = dx * dx + dy * dy || 1;
   let best = null, bestT = Infinity;
-  for (const g of world.graves) {
+  const m = 20 + pad; // 墓碑最大的半徑 + 東西的半徑
+  world.graveGrid.some(Math.min(ax, bx) - m, Math.min(ay, by) - m, Math.max(ax, bx) + m, Math.max(ay, by) + m, g => {
     const t = ((g.x - ax) * dx + (g.y - ay) * dy) / len2;
-    if (t < 0 || t > 1) continue;
+    if (t < 0 || t > 1) return;
     const px = ax + dx * t, py = ay + dy * t;
     if (Math.hypot(g.x - px, g.y - py) < g.r + pad && t < bestT) { best = g; bestT = t; }
-  }
+  });
   return best;
 }
 
@@ -134,12 +137,52 @@ function moveWithSteering(e, ux, uy, step, radius) {
 
 // 墓碑會擋路：把角色或怪物推出墓碑外
 function pushOutOfGraves(e, radius) {
-  for (const g of world.graves) {
+  world.graveGrid.near(e.x, e.y, 20 + radius, g => {
     const dx = e.x - g.x, dy = e.y - g.y;
     const d = Math.hypot(dx, dy) || 0.01;
     const min = g.r + radius;
     if (d < min) { e.x = g.x + dx / d * min; e.y = g.y + dy / d * min; }
+  });
+}
+
+// ---------- 視野與迷霧 ----------
+// 沒走過 = 全黑；走過但現在看不到 = 薄霧（看得到地形，看不到怪）；視野內 = 清楚
+const FOG_N = 96;                              // 把地圖切成 96 × 96 格來記錄走過的地方
+const FOG_CELL = MAP_SIZE / FOG_N;
+const explored = new Float32Array(FOG_N * FOG_N); // 每格 0（沒看過）～ 1（看過），邊緣是漸層
+let exploredAt = null;      // 上次記錄時法師的位置
+let exploredDirty = true;   // 有新的地方被看到，迷霧圖要重畫
+
+// 離視野邊緣多近：1 = 完全看得到，0 = 看不到，邊緣有一段漸層
+function sightFade(d) {
+  const t = clamp((CONFIG.sightRange - d) / (CONFIG.sightRange * 0.2), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+function sightAlpha(e) { return sightFade(Math.hypot(e.x - player.x, e.y - player.y)); }
+
+// 把法師現在看得到的範圍記成「走過」
+function explore(force) {
+  if (!force && exploredAt && Math.hypot(player.x - exploredAt.x, player.y - exploredAt.y) < 12) return;
+  exploredAt = { x: player.x, y: player.y };
+  const R = CONFIG.sightRange;
+  const i0 = Math.max(0, Math.floor((player.x - R) / FOG_CELL)), i1 = Math.min(FOG_N - 1, Math.floor((player.x + R) / FOG_CELL));
+  const j0 = Math.max(0, Math.floor((player.y - R) / FOG_CELL)), j1 = Math.min(FOG_N - 1, Math.floor((player.y + R) / FOG_CELL));
+  for (let j = j0; j <= j1; j++) {
+    for (let i = i0; i <= i1; i++) {
+      const v = sightFade(Math.hypot((i + 0.5) * FOG_CELL - player.x, (j + 0.5) * FOG_CELL - player.y));
+      if (v > explored[j * FOG_N + i]) { explored[j * FOG_N + i] = v; exploredDirty = true; }
+    }
   }
+}
+function exploredValue(x, y) {
+  return explored[clamp(Math.floor(y / FOG_CELL), 0, FOG_N - 1) * FOG_N + clamp(Math.floor(x / FOG_CELL), 0, FOG_N - 1)];
+}
+// 存檔用：每格變成一個 0～f 的字
+function packExplored() { return Array.from(explored, v => Math.round(v * 15).toString(16)).join(''); }
+function unpackExplored(str) {
+  if (typeof str !== 'string' || str.length !== explored.length) return;
+  for (let i = 0; i < explored.length; i++) explored[i] = (parseInt(str[i], 16) || 0) / 15;
+  exploredDirty = true;
 }
 
 // ---------- 遊戲狀態 ----------
@@ -215,6 +258,10 @@ function reset() {
   time = 0;
   gameOver = false;
   recFrames = [];
+  // 新的一世：地圖重新變成全黑，只看得到出生點四周
+  explored.fill(0);
+  explore(true);
+  exploredDirty = true;
   // 一開始地圖上就散布著一群一群的怪（出生點附近留空）
   let guard = 0;
   while (monsters.length < CONFIG.maxMonsters && guard++ < 100) spawnPack(WORLD.clearRadius + 150);
@@ -279,10 +326,23 @@ function findSpot(minDist) {
   for (let i = 0; i < 60; i++) {
     const x = rand(120, MAP_SIZE - 120), y = rand(120, MAP_SIZE - 120);
     if (Math.hypot(x - player.x, y - player.y) < minDist) continue;
-    if (world.graves.some(g => Math.hypot(g.x - x, g.y - y) < g.r + 40)) continue;
+    if (world.graveGrid.near(x, y, 60, g => Math.hypot(g.x - x, g.y - y) < g.r + 40)) continue;
     return { x, y };
   }
   return null;
+}
+
+// 下一個要去探索的地方：還沒走過的裡面挑最近的；全部走過了就隨便挑一個
+function findUnexplored(minDist) {
+  let first = null, best = null, bestD = Infinity;
+  for (let i = 0; i < 16; i++) {
+    const s = findSpot(minDist);
+    if (!s) continue;
+    first = first || s;
+    const d = dist(player, s);
+    if (exploredValue(s.x, s.y) < 0.5 && d < bestD) { bestD = d; best = s; }
+  }
+  return best || first;
 }
 
 function spawnMonsterAt(x, y, home, pack) {
@@ -297,8 +357,20 @@ function spawnMonsterAt(x, y, home, pack) {
 }
 
 let packId = 0;
+// 新的一群要住哪裡：挑幾個地方，選離其他怪最遠的，免得好幾群擠在一起，一次全部衝過來
+function findPackSpot(minDist) {
+  let best = null, bestGap = -1;
+  for (let i = 0; i < CONFIG.packSpread; i++) {
+    const s = findSpot(minDist);
+    if (!s) continue;
+    let gap = Infinity;
+    for (const m of monsters) gap = Math.min(gap, Math.hypot(m.home.x - s.x, m.home.y - s.y));
+    if (gap > bestGap) { bestGap = gap; best = s; }
+  }
+  return best;
+}
 function spawnPack(minDist) {
-  const spot = findSpot(minDist);
+  const spot = findPackSpot(minDist);
   if (!spot) return;
   const n = CONFIG.packSizeMin + Math.floor(Math.random() * (CONFIG.packSizeMax - CONFIG.packSizeMin + 1));
   packId++;
@@ -338,7 +410,7 @@ function recordFrame() {
   recFrames.push({
     t: time, lv: gameOver && deathInfo ? deathInfo.level : level,
     p: { x: player.x, y: player.y, hp: player.hp, mana: player.mana, facing: player.facing, walking: player.walking, hurtFlash: player.hurtFlash },
-    m: monsters.map(m => ({ x: m.x, y: m.y, hp: m.hp, maxHp: m.maxHp, flash: m.flash, wobble: m.wobble })),
+    m: monsters.filter(m => !m.asleep).map(m => ({ x: m.x, y: m.y, hp: m.hp, maxHp: m.maxHp, flash: m.flash, wobble: m.wobble })),
     f: fireballs.map(f => ({ x: f.x, y: f.y, vx: f.vx, vy: f.vy, seed: f.seed, traveled: f.traveled })),
     ev: curEvents,
   });
@@ -550,6 +622,7 @@ function saveGame() {
     // 目前的生命和魔力：重新整理不會補滿（死了就是新的一世，從滿血開始）
     hp: gameOver ? CONFIG.playerHp : player.hp,
     mana: gameOver ? CONFIG.playerMana : player.mana,
+    explored: gameOver ? '' : packExplored(), // 走過的地方（死了就全部重來）
     rateSeconds, rateKills,   // 打怪速度（離開太久時估算用）
     lastSeen: Date.now(),     // 最後一次存檔的時間
   };
@@ -568,6 +641,8 @@ function loadGame() {
   // 舊存檔沒有記生命和魔力，就當作是滿的
   if (data.hp > 0) player.hp = Math.min(CONFIG.playerHp, data.hp);
   if (data.mana >= 0) player.mana = Math.min(CONFIG.playerMana, data.mana);
+  unpackExplored(data.explored);
+  explore(true); // 出生點四周一定看得到
   rateSeconds = Math.max(0, data.rateSeconds || 0);
   rateKills = Math.max(0, data.rateKills || 0);
   // 從上次存檔的時間開始算：關掉網頁這段期間，法師也在掛機（最多算 8 小時）
@@ -607,7 +682,8 @@ function update(dt) {
   // 怪物變少了：在遠處長出新的一群
   respawnTimer -= dt;
   if (respawnTimer <= 0) {
-    if (monsters.length < CONFIG.maxMonsters) spawnPack(CONFIG.respawnMinDistance);
+    // 等空位放得下一整群才長，不然會變成零零散散的一兩隻
+    if (monsters.length <= CONFIG.maxMonsters - CONFIG.packSizeMax) spawnPack(CONFIG.respawnMinDistance);
     respawnTimer = CONFIG.respawnInterval;
   }
 
@@ -656,11 +732,11 @@ function update(dt) {
     player.walking = true;
     player.waypoint = null;
   } else {
-    // 什麼都沒看到：在地圖上探索，隨便挑一個遠一點的地方走過去
+    // 什麼都沒看到：在地圖上探索，優先去還沒走過的地方
     player.waypointTimer -= dt;
     if (!player.waypoint || player.waypointTimer <= 0 || dist(player, player.waypoint) < 30) {
-      player.waypoint = findSpot(350) || { x: MAP_SIZE / 2, y: MAP_SIZE / 2 };
-      player.waypointTimer = 15;
+      player.waypoint = findUnexplored(350) || { x: MAP_SIZE / 2, y: MAP_SIZE / 2 };
+      player.waypointTimer = 5 + dist(player, player.waypoint) / CONFIG.playerSpeed * 1.5; // 走太久就換一個
     }
     const w = player.waypoint;
     const a = Math.atan2(w.y - player.y, w.x - player.x);
@@ -671,6 +747,7 @@ function update(dt) {
   pushOutOfGraves(player, 12);
   player.x = clamp(player.x, 10, MAP_SIZE - 10);
   player.y = clamp(player.y, 10, MAP_SIZE - 10);
+  explore();
   player.hurtFlash = Math.max(0, player.hurtFlash - dt);
 
   // 保險：一直在走卻沒離開原地，就換個方向走開
@@ -685,6 +762,8 @@ function update(dt) {
   // 怪物
   for (const m of monsters) {
     const d = dist(player, m);
+    m.asleep = m.state === 'idle' && d > CONFIG.sleepRange;
+    if (m.asleep) continue;
     m.hitTimer -= dt;
     m.flash = Math.max(0, m.flash - dt);
 
@@ -726,9 +805,10 @@ function update(dt) {
     }
   }
   // 怪物之間互相推開，不要疊在一起
-  for (let i = 0; i < monsters.length; i++) {
-    for (let j = i + 1; j < monsters.length; j++) {
-      const a = monsters[i], b = monsters[j];
+  const awake = monsters.filter(m => !m.asleep);
+  for (let i = 0; i < awake.length; i++) {
+    for (let j = i + 1; j < awake.length; j++) {
+      const a = awake[i], b = awake[j];
       const dx = b.x - a.x, dy = b.y - a.y;
       const d = Math.hypot(dx, dy) || 0.01;
       if (d < 28) {
@@ -738,7 +818,7 @@ function update(dt) {
       }
     }
   }
-  for (const m of monsters) pushOutOfGraves(m, 12);
+  for (const m of awake) pushOutOfGraves(m, 12);
 
   // 火球飛行
   for (const f of fireballs) {
@@ -754,9 +834,7 @@ function update(dt) {
     }
     // 撞到墓碑也會爆炸，還會噴出碎石
     if (!f.exploded) {
-      for (const g of world.graves) {
-        if (dist(f, g) < g.r + 4) { explode(f); emitStoneChips(f); f.life = 0; break; }
-      }
+      if (world.graveGrid.near(f.x, f.y, 25, g => dist(f, g) < g.r + 4)) { explode(f); emitStoneChips(f); f.life = 0; }
     }
     if (f.life <= 0 && !f.exploded) explode(f);
   }
@@ -775,7 +853,7 @@ function update(dt) {
 // 這個位置能不能站（在地圖內、不在墓碑上）
 function canStand(x, y) {
   return x > 30 && y > 30 && x < MAP_SIZE - 30 && y < MAP_SIZE - 30
-    && !world.graves.some(g => Math.hypot(g.x - x, g.y - y) < g.r + 16);
+    && !world.graveGrid.near(x, y, 40, g => Math.hypot(g.x - x, g.y - y) < g.r + 16);
 }
 
 // 找一個打得到 m 的位置：在怪物四周試一圈，挑離法師最近、走得過去的
@@ -806,9 +884,11 @@ function findEscapeSpot() {
 
 function castFireball(target) {
   const a = Math.atan2(target.y - player.y, target.x - player.x);
+  // 怪貼在身上時從更近的地方出手，不然火球一出現就飛過頭，永遠打不到牠
+  const from = Math.min(18, dist(player, target));
   fireballs.push({
-    x: player.x + Math.cos(a) * 18,
-    y: player.y + Math.sin(a) * 18,
+    x: player.x + Math.cos(a) * from,
+    y: player.y + Math.sin(a) * from,
     vx: Math.cos(a) * CONFIG.fireballSpeed,
     vy: Math.sin(a) * CONFIG.fireballSpeed,
     life: CONFIG.castRange / CONFIG.fireballSpeed + 0.3,
@@ -1082,15 +1162,17 @@ function draw() {
 
   // 角色、怪物、草叢、墓碑依照前後順序畫（越下面越晚畫）
   const halfW = W / 2 / zoom + 140, halfH = H / 2 / zoom + 160;
+  const visible = monsters.filter(m => sightAlpha(m) > 0.02); // 視野外的怪完全不畫
   const things = [
-    ...monsters.map(m => ({ k: m.x + m.y, draw: () => drawMonster(m) })),
+    ...visible.map(m => ({ k: m.x + m.y, draw: () => drawMonster(m) })),
     { k: player.x + player.y, draw: drawPlayer },
   ];
-  for (const p of world.props) {
+  world.propGrid.near(player.x, player.y, halfH + halfW / 2, p => {
     const s = toScreen(p.x, p.y);
-    if (Math.abs(s.sx - cam.sx) > halfW || Math.abs(s.sy - cam.sy) > halfH) continue; // 畫面外的不畫
-    things.push({ k: p.x + p.y, draw: () => drawProp(p, s) });
-  }
+    if (Math.abs(s.sx - cam.sx) > halfW || Math.abs(s.sy - cam.sy) > halfH) return; // 畫面外的不畫
+    if (exploredValue(p.x, p.y) === 0) return; // 還沒走過、全黑的地方也不用畫
+    things.push({ k: p.x + p.y, draw: () => drawProp(p, s, visible) });
+  });
   things.sort((a, b) => a.k - b.k);
   for (const t of things) t.draw();
 
@@ -1197,14 +1279,21 @@ function draw() {
     ctx.globalAlpha = 1;
     ctx.drawImage(SPRITE.white, tip.hx - 3, tip.hy - 21, 6, 6);
   }
-  for (const m of monsters) drawMonsterEyes(m);
+  for (const m of visible) drawMonsterEyes(m);
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
 
-  // ===== 5. 介面：怪物血條、傷害數字 =====
-  for (const m of monsters) drawMonsterHpBar(m);
+  // ===== 5. 迷霧 =====
+  drawFog();
+
+  // ===== 6. 介面：怪物血條、傷害數字 =====
+  for (const m of visible) {
+    ctx.globalAlpha = sightAlpha(m);
+    drawMonsterHpBar(m);
+  }
   ctx.textAlign = 'center';
   for (const t of texts) {
+    if (sightAlpha(t) < 0.3) continue; // 迷霧裡的字不顯示
     const s = toScreen(t.x, t.y);
     ctx.font = t.big ? 'bold 22px "Microsoft JhengHei", serif' : 'bold 16px sans-serif';
     ctx.globalAlpha = Math.min(1, t.life * 2);
@@ -1232,6 +1321,90 @@ function draw() {
   if (replaying) drawReplayOverlay();
 }
 
+// ---------- 畫迷霧 ----------
+const FOG = {
+  scale: 0.25,                    // 迷霧圖的解析度（霧本來就模糊，用低解析度省效能）
+  haze: 'rgba(17,20,27,0.66)',    // 走過的地方蓋上的薄霧
+  mist: 0.1,                      // 薄霧裡飄動的霧氣有多明顯
+};
+const fogCanvas = document.createElement('canvas');   // 整個畫面的迷霧
+const fctx = fogCanvas.getContext('2d');
+const unseenCanvas = document.createElement('canvas'); // 沒走過的地方 = 黑
+unseenCanvas.width = unseenCanvas.height = FOG_N;
+const uctx = unseenCanvas.getContext('2d');
+const sightSprite = (() => { // 視野：中間完全清楚，邊緣慢慢變霧
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  for (const k of [0, 0.8, 0.84, 0.88, 0.92, 0.96, 1]) gr.addColorStop(k, `rgba(0,0,0,${sightFade(k * CONFIG.sightRange)})`);
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 256, 256);
+  return c;
+})();
+const mistSprite = (() => { // 一團一團的霧氣，左右上下可以無縫接起來
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d'), rng = makeRng(9);
+  for (let i = 0; i < 46; i++) {
+    const x = rng() * 256, y = rng() * 256, r = 22 + rng() * 46;
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+      gr.addColorStop(0, 'rgba(150,160,180,0.35)');
+      gr.addColorStop(1, 'rgba(150,160,180,0)');
+      g.fillStyle = gr;
+      g.fillRect(0, 0, 256, 256);
+    }
+  }
+  return c;
+})();
+
+function drawFog() {
+  const w = Math.ceil(W * FOG.scale), h = Math.ceil(H * FOG.scale);
+  if (fogCanvas.width !== w || fogCanvas.height !== h) { fogCanvas.width = w; fogCanvas.height = h; }
+  if (exploredDirty) {
+    exploredDirty = false;
+    const img = uctx.createImageData(FOG_N, FOG_N);
+    for (let i = 0; i < explored.length; i++) img.data[i * 4 + 3] = 255 * (1 - explored[i]);
+    uctx.putImageData(img, 0, 0);
+  }
+  // 1. 地圖外面全黑
+  fctx.setTransform(1, 0, 0, 1, 0, 0);
+  fctx.globalCompositeOperation = 'source-over';
+  fctx.globalAlpha = 1;
+  fctx.fillStyle = '#000';
+  fctx.fillRect(0, 0, w, h);
+  // 2. 地圖裡面先蓋薄霧，再加上慢慢飄的霧氣
+  fctx.save();
+  setWorld(fctx, FOG.scale);
+  fctx.transform(1, 0.5, -1, 0.5, 0, 0);
+  fctx.beginPath(); fctx.rect(0, 0, MAP_SIZE, MAP_SIZE); fctx.clip(); // 霧不要飄到地圖外面
+  fctx.clearRect(0, 0, MAP_SIZE, MAP_SIZE);
+  fctx.fillStyle = FOG.haze;
+  fctx.fillRect(0, 0, MAP_SIZE, MAP_SIZE);
+  const M = 640, t = performance.now() / 1000, drift = (t * 9) % M;
+  fctx.globalAlpha = FOG.mist * 3;
+  const reach = (W / 2 + H) / camT.s / 1.4 + M; // 畫面外的霧氣不用畫
+  for (let x = drift - M; x < MAP_SIZE; x += M) {
+    if (Math.abs(x + M / 2 - player.x) > reach) continue;
+    for (let y = drift * -1; y < MAP_SIZE; y += M) if (Math.abs(y + M / 2 - player.y) < reach) fctx.drawImage(mistSprite, x, y, M, M);
+  }
+  fctx.globalAlpha = 1;
+  // 3. 沒走過的地方全黑
+  fctx.drawImage(unseenCanvas, 0, 0, MAP_SIZE, MAP_SIZE);
+  // 4. 挖出現在的視野
+  const R = CONFIG.sightRange;
+  fctx.globalCompositeOperation = 'destination-out';
+  fctx.drawImage(sightSprite, player.x - R, player.y - R, R * 2, R * 2);
+  fctx.restore();
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.drawImage(fogCanvas, 0, 0, w, h, 0, 0, w / FOG.scale * DPR, h / FOG.scale * DPR);
+  ctx.restore();
+}
+
 function drawMap(cam, zoom) {
   // 地面用「世界座標」畫，再整個斜 45 度投影到畫面上
   ctx.save();
@@ -1247,7 +1420,8 @@ function drawMap(cam, zoom) {
   ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
   // 濕泥、青苔斑塊（讓重複的地面材質看不出來）
   for (const d of world.decals) {
-    if (Math.abs(d.x - player.x) > R + d.size || Math.abs(d.y - player.y) > R + d.size) continue;
+    const ds = toScreen(d.x, d.y);
+    if (Math.abs(ds.sx - cam.sx) > W / 2 / zoom + d.size || Math.abs(ds.sy - cam.sy) > H / 2 / zoom + d.size / 2) continue;
     ctx.save();
     ctx.translate(d.x, d.y);
     ctx.rotate(d.rot);
@@ -1321,10 +1495,31 @@ function layerBlast(p, l) {
 }
 
 // 每層葉子以根部為支點，各自用不同的快慢搖
+// 薄霧裡看不清楚，草不用一層一層地搖，疊成一張靜止的圖就好（縮小畫面時差很多）
+const STILL_SCALE = 0.75;
+function stillPlant(sp) {
+  if (sp.still) return sp.still;
+  const all = sp.shadow ? [sp.shadow, ...sp.layers] : sp.layers;
+  const x = Math.min(...all.map(l => -l.ax)), y = Math.min(...all.map(l => -l.ay));
+  const w = Math.max(...all.map(l => l.w - l.ax)) - x, h = Math.max(...all.map(l => l.h - l.ay)) - y;
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(w * STILL_SCALE); c.height = Math.ceil(h * STILL_SCALE);
+  const g = c.getContext('2d');
+  g.scale(STILL_SCALE, STILL_SCALE);
+  for (const l of all) g.drawImage(l.c, -l.ax - x, -l.ay - y, l.w, l.h);
+  return sp.still = { c, x, y, w: c.width / STILL_SCALE, h: c.height / STILL_SCALE };
+}
 function drawPlant(p, s, t) {
   const sp = p.spr, k = p.scale;
-  const gust = gustAt(s.sx, s.sy, t) * WIND.gust;
-  const power = WIND.calm + gust;
+  // 視野內正常搖；剛離開視野時越搖越小，再遠就完全靜止
+  const calm = clamp((CONFIG.sightRange + 70 - dist(p, player)) / 70, 0, 1);
+  if (calm === 0) {
+    const st = stillPlant(sp);
+    ctx.drawImage(st.c, s.sx + st.x * k, s.sy + st.y * k, st.w * k, st.h * k);
+    return;
+  }
+  const gust = gustAt(s.sx, s.sy, t) * WIND.gust * calm;
+  const power = WIND.calm * calm + gust;
   const seed = p.x * 0.37 + p.y * 0.71; // 每叢的時間差
   // 附近最近有沒有爆炸（沒有就不用每層都算）
   const hit = scorches.some(b => b.max - b.life < BLAST.time && Math.hypot(p.x - b.x, p.y - b.y) < BLAST.radius + 90 * k);
@@ -1353,7 +1548,7 @@ function drawPlant(p, s, t) {
   ctx.restore();
 }
 
-function drawProp(p, s) {
+function drawProp(p, s, visible) {
   const sp = p.spr, k = p.scale;
   if (p.type === 'fern' || p.type === 'grass') {
     if (!sp.layers) return; // 圖片還沒載好
@@ -1366,7 +1561,7 @@ function drawProp(p, s) {
         const q = toScreen(e.x, e.y);
         return q.sx > x && q.sx < x + w && q.sy > y - 6 && q.sy - 34 < y + h * 0.85;
       };
-      const target = covers(player) || monsters.some(covers) ? 0.12 : 1;
+      const target = covers(player) || visible.some(covers) ? 0.12 : 1;
       p.alpha += (target - p.alpha) * 0.12;
       ctx.globalAlpha = p.alpha;
     }
@@ -1433,6 +1628,7 @@ function drawPlayerFallen() {
 function drawMonster(m) {
   const s = toScreen(m.x, m.y);
   const bob = Math.sin(time * 6 + m.wobble) * 2;
+  ctx.globalAlpha = sightAlpha(m); // 走進視野時慢慢浮現
   drawShadow(m.x, m.y, 14);
   // 身體（腐屍般的灰綠色）
   ctx.fillStyle = m.flash > 0 ? '#ffffff' : '#56664a';
@@ -1440,15 +1636,17 @@ function drawMonster(m) {
   ctx.ellipse(s.sx, s.sy - 16 + bob, 11, 16, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = '#1a2014'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.globalAlpha = 1;
 }
 
 // 紅眼在黑暗中也看得到
 function drawMonsterEyes(m) {
   const s = toScreen(m.x, m.y);
   const bob = Math.sin(time * 6 + m.wobble) * 2;
-  ctx.globalAlpha = 0.6;
+  const a = sightAlpha(m);
+  ctx.globalAlpha = 0.6 * a;
   ctx.drawImage(SPRITE.red, s.sx - 9, s.sy - 31 + bob, 18, 12);
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = a;
   ctx.fillStyle = '#ff3a22';
   ctx.fillRect(s.sx - 5, s.sy - 24 + bob, 3, 3);
   ctx.fillRect(s.sx + 2, s.sy - 24 + bob, 3, 3);
