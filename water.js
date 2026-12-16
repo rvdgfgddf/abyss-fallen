@@ -12,6 +12,27 @@ const WATER = {
 const mirrorCanvas = document.createElement('canvas'), mirrorCtx = mirrorCanvas.getContext('2d');
 const waveCanvas = document.createElement('canvas'), waveCtx = waveCanvas.getContext('2d');
 
+// 圖片裡哪些地方真的有水（其餘是泥土，不用浪費力氣畫）。每張圖只算一次
+// spots：有水的位置，top / bottom：最上面和最下面的水，都是 0～1
+function waterArea(spr) {
+  if (spr.area) return spr.area;
+  const w = 120, h = 60, c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d'), spots = [];
+  g.drawImage(spr.water, 0, 0, w, h);
+  let top = 1, bottom = 0;
+  try {
+    const d = g.getImageData(0, 0, w, h).data;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (d[(y * w + x) * 4 + 3] < 110) continue;
+      spots.push([(x + 0.5) / w, (y + 0.5) / h]);
+      top = Math.min(top, (y - 1) / h); bottom = Math.max(bottom, (y + 2) / h);
+    }
+  } catch (e) { /* 直接點開檔案玩時，瀏覽器不准讀圖片 */ }
+  if (!spots.length) { spots.push([0.5, 0.5]); top = 0; bottom = 1; }
+  return (spr.area = { spots, top: Math.max(0, top), bottom: Math.min(1, bottom) });
+}
+
 // 畫面上所有的水窪。在角色和草叢之前畫，所以站在水前面的東西會正常擋住水面
 function drawPuddles(cam, zoom, visible) {
   for (const p of world.puddles) {
@@ -132,11 +153,23 @@ function drawReflection(p, c, hw, hh, zoom, near, visible) {
     v.clearRect(0, 0, fw, fh);
   };
   clear();
-  const step = Math.max(1, Math.round(2.4 * k)), up = full / k;
-  for (let y = 0; y < h; y += step) {
+  const step = Math.max(1, Math.round(1.4 * k)), up = full / k;
+  const area = waterArea(p.spr), yEnd = h * area.bottom;
+  for (let y = Math.floor(h * area.top); y < yEnd; y += step) {
     const r = y / k, n = Math.min(step, h - y);
-    const dx = (Math.sin(r * 0.55 + t * 2.3 + p.x) + Math.sin(r * 0.21 - t * 1.5) * 0.8) * WATER.ripple * full;
+    const dx = (Math.sin(r * 0.55 + t * 2.3 + p.x) + Math.sin(r * 0.21 - t * 1.5) * 0.8) * WATER.ripple * (1 + rain.amount * 0.3) * full;
     v.drawImage(mirrorCanvas, 0, y, w, n, dx, y * up, w * up, n * up);
+  }
+  if (rain.flash > 0.01) { // 閃電時，水面映出發亮的天空
+    v.setTransform(1, 0, 0, 1, 0, 0);
+    v.globalAlpha = rain.flash * 0.55;
+    v.fillStyle = '#a9bedf';
+    v.fillRect(0, 0, fw, fh);
+    v.globalAlpha = 1;
+  }
+  if (rain.amount > 0) { // 雨滴打出的漣漪
+    v.setTransform(full, 0, 0, full, 0, 0);
+    drawRipples(v, p, hw, hh);
   }
   cut(p.spr.water);
   ctx.globalAlpha = near * WATER.strength;

@@ -912,7 +912,7 @@ function loop(now) {
     else tick();
     if (intro) updateFall(clamp(real, 0, 0.4)); // 手機慢的時候，開場也不會拖長
     hideHud(entering || fallPaused());
-    if (!entering && !fallPaused()) draw();
+    if (!entering && !fallPaused()) { updateRain(dt); draw(); }
     if (intro) drawFall();
     else if (entering || fadeIn > 0) drawFade(clamp(real, 0, 0.2));
     updateDescendButton();
@@ -1427,7 +1427,9 @@ function draw() {
   ctx.globalAlpha = 1;
 
   const visible = monsters.filter(m => sightAlpha(m) > 0.02); // 視野外的怪完全不畫
+  drawWetGround();                 // 下雨時地面變濕變暗（rain.js）
   drawPuddles(cam, zoom, visible); // 積水和水裡的倒影（water.js）
+  drawSplashes();                  // 雨滴打在地上的水花
 
   // 角色、怪物、草叢、墓碑依照前後順序畫（越下面越晚畫）
   const halfW = W / 2 / zoom + 140, halfH = H / 2 / zoom + 160;
@@ -1458,13 +1460,15 @@ function draw() {
   }
   ctx.globalAlpha = 1;
 
+  drawRain(cam, zoom, false); // 雨絲也會被光照圖影響，所以火光照到的地方雨才明顯
+
   // ===== 2. 蓋上光照圖（暗的地方變暗，有光的地方保持原色） =====
   const lw = Math.ceil(W * LIGHT.scale), lh = Math.ceil(H * LIGHT.scale);
   if (lightCanvas.width !== lw || lightCanvas.height !== lh) { lightCanvas.width = lw; lightCanvas.height = lh; }
   lctx.setTransform(1, 0, 0, 1, 0, 0);
   lctx.globalCompositeOperation = 'source-over';
   lctx.globalAlpha = 1;
-  lctx.fillStyle = LIGHT.ambient;
+  lctx.fillStyle = ambientNow(LIGHT.ambient); // 閃電時會變亮（rain.js）
   lctx.fillRect(0, 0, lw, lh);
   setWorld(lctx, LIGHT.scale);
   lctx.globalCompositeOperation = 'lighter';
@@ -1554,6 +1558,8 @@ function draw() {
 
   // ===== 5. 迷霧 =====
   drawFog();
+  drawRain(cam, zoom, true);
+  drawFlash();
 
   // ===== 6. 介面：怪物血條、傷害數字 =====
   for (const m of visible) {

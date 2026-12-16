@@ -70,6 +70,20 @@
     return !gameOver && !replaying;
   }
 
+  // ---------- 天氣 ----------
+  // 按了馬上變，而且維持到下次按（不會自己下雨或停雨）
+  group('天氣');
+  button('天氣：自動', b => {
+    const on = !rain.on;
+    setRain(on);
+    rain.left = Infinity;
+    rain.amount = rain.wet = on ? 1 : 0;
+    b.textContent = on ? '天氣：下雨' : '天氣：晴天';
+    b.classList.toggle('on', on);
+  });
+
+  button('打一道閃電', () => strike(1));
+
   // ---------- 生死 ----------
   group('生死');
   button('立刻死亡', () => { if (alive()) onDeath(); });
