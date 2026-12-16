@@ -474,10 +474,10 @@ const MAP_ART = {
   pit: [260, 131, 124, 67],
 };
 
-function loadArt(name, onLoad, onFail) {
+function loadArt(name, onLoad, onFail, dir = 'map', version = '') {
   if (typeof Image === 'undefined') return; // 測試程式裡沒有圖片功能
   const img = new Image();
-  img.src = `assets/map/${name}.webp`;
+  img.src = `assets/${dir}/${name}.webp${version}`;
   // 載入時就解壓縮、存進畫布；直接畫圖片的話，瀏覽器會每一幀重新解壓，非常慢
   img.decode().then(() => {
     const c = document.createElement('canvas');

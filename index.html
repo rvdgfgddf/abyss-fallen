@@ -24,7 +24,12 @@
     text-shadow: 0 0 6px #000; pointer-events: none;
   }
   /* 墜落開場全黑時，先藏起文字和按鈕 */
-  #hud, #equipOpen { transition: opacity 0.8s; }
+  #hud, #equipOpen, #soundToggle { transition: opacity 0.8s; }
+  /* 聲音開關：在「裝備」按鈕下面 */
+  #soundToggle { position: fixed; top: calc(56px + var(--safe-t)); right: calc(12px + var(--safe-r)); z-index: 5; width: 40px; height: 36px; padding: 0;
+    display: flex; align-items: center; justify-content: center; color: #c2a36a; cursor: pointer; border: 2px solid; border-radius: 0;
+    background: linear-gradient(#3b3530, #1d1916); border-color: #6a5f52 #1a1613 #0c0a08 #4e463c; box-shadow: 0 0 0 1px #000, 0 2px 8px rgba(0,0,0,0.8); }
+  #soundToggle.off { color: #75695a; }
   /* 前往下一層的按鈕：找到墜落點才出現 */
   #descend { position: fixed; left: 50%; bottom: calc(112px + var(--safe-b)); transform: translate(-50%, 8px); z-index: 4;
     padding: 9px 18px; font: bold 15px/1.35 "Songti TC", "STSong", "Noto Serif TC", "PMingLiU", serif; letter-spacing: 1px; white-space: nowrap;
@@ -35,7 +40,7 @@
   #descend.show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
   #descend small { display: block; font-size: 12px; font-weight: normal; letter-spacing: 0; color: #a5805c; }
   #descend b { margin-left: 8px; color: #e0573c; }
-  .falling #hud, .falling #equipOpen { opacity: 0; pointer-events: none; }
+  .falling #hud, .falling #equipOpen, .falling #soundToggle { opacity: 0; pointer-events: none; }
   /* 離開回來時的結算提示 */
   #toast {
     position: fixed; top: 22%; left: 50%; transform: translate(-50%, -10px);
@@ -64,11 +69,14 @@ if (/\bLine\//i.test(navigator.userAgent) && !new URLSearchParams(location.searc
 }
 </script>
 <!-- 每次更新程式就把 v 加 1，瀏覽器才不會新舊混用 -->
-<script src="world.js?v=41"></script>
-<script src="water.js?v=41"></script>
-<script src="rain.js?v=41"></script>
-<script src="game.js?v=41"></script>
-<script src="equipment.js?v=41"></script>
-<script src="dev.js?v=41"></script>
+<script src="world.js?v=61"></script>
+<script src="water.js?v=61"></script>
+<script src="rain.js?v=61"></script>
+<script src="sound.js?v=61"></script>
+<script src="skeleton.js?v=61"></script>
+<script src="bones.js?v=61"></script>
+<script src="game.js?v=61"></script>
+<script src="equipment.js?v=61"></script>
+<script src="dev.js?v=61"></script>
 </body>
 </html>

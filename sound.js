@@ -1,0 +1,188 @@
+// ============================================================
+//  音效（火球發射、爆炸）、雨聲和背景音樂。音效由 CC0 真實錄音疊成，雨聲和音樂是原創
+//  手機要先點一下畫面才能出聲，這是瀏覽器的規定
+// ============================================================
+const SOUND = {
+  volume: 0.5,        // 總音量（0~1）
+  cast: 0.28,         // 發射的音量：只是陪襯，要比爆炸小很多
+  castHigh: 3800,     // 發射聲高於這個頻率的尖銳部分會變柔
+  boom: 0.8,          // 爆炸的音量
+  music: 0.5,         // 背景音樂的音量
+  rain: 0.15,         // 雨最大時的音量
+  near: 70,           // 這個距離內是最大聲、最飽滿
+  far: 250,           // 這個距離以外是最小聲（火球大多在 170~210 爆炸）
+  farVolume: 0.35,    // 最遠時剩多少音量
+  farLow: 210,        // 最遠時，低於這個頻率的「轟」會拿掉
+  farHigh: 2400,      // 最遠時，高於這個頻率的細節會變悶
+  tire: 0.13,         // 連續爆炸時變小聲的程度，停一下就恢復（0 = 不變）
+  rest: 5,            // 大約休息幾秒恢復
+  vary: 0.07,         // 每次音高隨機差多少，才不會一直聽到同一聲
+  gap: 0.07,          // 同一種聲音最短間隔（秒）
+};
+// 同一種爆炸的不同版本：輪流播，耳朵才不會累
+const SOUND_SETS = { boom1: ['boom1', 'boom1b', 'boom1c', 'boom1d', 'boom1e', 'boom1f'] };
+const SOUND_KEY = 'abyss-fallen-sound';
+const sound = { on: true, ctx: null, out: null, files: {}, buffers: {}, last: {}, deck: [], lastBoom: '', music: null, rain: null, tired: 0, tiredAt: 0, boom: 'boom1' };
+try { sound.on = localStorage.getItem(SOUND_KEY) !== 'off'; } catch (e) { /* 讀不到就用預設：開 */ }
+
+function loadSound(name) {
+  if (sound.files[name]) return;
+  sound.files[name] = fetch('assets/sound/' + name + '.mp3?v=61')
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    .then(data => new Promise((ok, no) => sound.ctx.decodeAudioData(data, ok, no)))
+    .then(b => { sound.buffers[name] = b; if (name === MUSIC.name) startMusic(); })
+    .catch(() => { delete sound.files[name]; }); // 載不到就沒有聲音，不影響遊戲
+}
+
+// 背景音樂：「孤獨的琴」，原創，一直循環。檔案前後各多 1 秒，循環點放在中間才沒有接縫
+const MUSIC = { name: 'music', from: 0.5, length: 96, fadeIn: 4 };
+function startMusic() {
+  const c = sound.ctx, buffer = sound.buffers[MUSIC.name];
+  if (sound.music || !buffer) return;
+  const src = c.createBufferSource(), gain = c.createGain();
+  src.buffer = buffer;
+  src.loop = true;
+  src.loopStart = MUSIC.from;
+  src.loopEnd = MUSIC.from + MUSIC.length;
+  gain.gain.setValueAtTime(0, c.currentTime);
+  gain.gain.linearRampToValueAtTime(SOUND.music, c.currentTime + MUSIC.fadeIn);
+  src.connect(gain);
+  gain.connect(c.destination); // 不經過爆炸的壓低，音樂才不會忽大忽小
+  src.start(0, MUSIC.from + 1); // 從曲子的開頭開始
+  sound.music = { src, gain };
+}
+
+// 雨聲：雨勢多大就多大聲，雨停了就關掉。amount = 雨勢 0~1（rain.js 每一幀呼叫）
+// 小雨聽起來悶悶的、遠遠的，雨變大才聽得到清脆的雨滴
+const RAIN_LOOP = { from: 0.5, length: 32 }; // 檔案前後各多 1 秒，循環點放在中間才沒有接縫
+function updateRainSound(amount) {
+  const c = sound.ctx;
+  if (!c) return;
+  if (amount <= 0) {
+    if (sound.rain) { sound.rain.src.stop(c.currentTime + 1); sound.rain.gain.gain.setTargetAtTime(0, c.currentTime, 0.2); sound.rain = null; }
+    return;
+  }
+  loadSound('rain'); // 真的下雨才載入
+  if (!sound.buffers.rain) return;
+  if (!sound.rain) {
+    const src = c.createBufferSource(), soft = c.createBiquadFilter(), gain = c.createGain();
+    src.buffer = sound.buffers.rain;
+    src.loop = true;
+    src.loopStart = RAIN_LOOP.from;
+    src.loopEnd = RAIN_LOOP.from + RAIN_LOOP.length;
+    soft.type = 'lowpass';
+    soft.frequency.value = 900;
+    gain.gain.value = 0;
+    src.connect(soft);
+    soft.connect(gain);
+    gain.connect(c.destination);
+    src.start(0, RAIN_LOOP.from + Math.random() * RAIN_LOOP.length); // 每場雨從不同地方開始
+    sound.rain = { src, soft, gain };
+  }
+  sound.rain.gain.gain.setTargetAtTime(SOUND.rain * Math.pow(amount, 1.5), c.currentTime, 0.3);
+  sound.rain.soft.frequency.setTargetAtTime(900 * Math.pow(10, amount), c.currentTime, 0.3);
+}
+
+function loadSounds(name) { for (const n of SOUND_SETS[name] || [name]) loadSound(n); }
+
+// 挑下一個版本：像洗牌一樣，全部播過一輪才重來，而且不會連續兩次一樣
+function pickSound(name) {
+  const set = SOUND_SETS[name];
+  if (!set) return name;
+  if (!sound.deck.length) {
+    sound.deck = set.slice();
+    for (let i = sound.deck.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = sound.deck[i]; sound.deck[i] = sound.deck[j]; sound.deck[j] = t;
+    }
+    if (sound.deck[sound.deck.length - 1] === sound.lastBoom) sound.deck.unshift(sound.deck.pop());
+  }
+  sound.lastBoom = sound.deck.pop();
+  return sound.buffers[sound.lastBoom] ? sound.lastBoom : name; // 還沒載好就先用原版
+}
+
+// 玩家點了畫面：打開聲音
+function unlockSound() {
+  if (!sound.on || document.hidden) return;
+  if (!sound.ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    sound.ctx = new AC();
+    // 好幾個爆炸疊在一起時自動壓低，才不會破音
+    const limit = sound.ctx.createDynamicsCompressor();
+    sound.out = sound.ctx.createGain();
+    sound.out.gain.value = SOUND.volume;
+    sound.out.connect(limit);
+    limit.connect(sound.ctx.destination);
+    loadSound('cast');
+    loadSounds(sound.boom);
+    loadSound(MUSIC.name);
+  }
+  if (sound.ctx.state !== 'running') sound.ctx.resume().catch(() => {});
+}
+for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) window.addEventListener(type, unlockSound, true);
+// 切到背景就安靜，回來再繼續
+document.addEventListener('visibilitychange', () => {
+  if (!sound.ctx) return;
+  if (document.hidden) sound.ctx.suspend().catch(() => {});
+  else unlockSound();
+});
+
+// 在地圖的 (x, y) 發出聲音：離法師越遠越小聲，左右也聽得出來
+function playSound(name, x, y, volume) {
+  const c = sound.ctx;
+  if (!sound.on || !c || c.state !== 'running' || !sound.buffers[name]) return;
+  if (document.hidden || entering || awayReport || backlog > 0.5) return; // 補跑離開的時間時不出聲
+  if (c.currentTime - (sound.last[name] || -1) < SOUND.gap) return;
+  sound.last[name] = c.currentTime;
+  const dx = x - player.x, dy = y - player.y, d = Math.hypot(dx, dy);
+  const k = Math.max(0, Math.min(1, (d - SOUND.near) / (SOUND.far - SOUND.near))); // 0 = 近，1 = 遠
+  // 一直爆炸就慢慢變小聲，耳朵才不會累；停幾秒後的第一發又是完整的音量
+  sound.tired *= Math.exp(-(c.currentTime - sound.tiredAt) / SOUND.rest);
+  sound.tiredAt = c.currentTime;
+  const calm = 1 / (1 + SOUND.tire * sound.tired);
+  if (name !== 'cast') sound.tired++;
+  const src = c.createBufferSource(), gain = c.createGain();
+  src.buffer = sound.buffers[pickSound(name)];
+  src.playbackRate.value = 1 + (Math.random() * 2 - 1) * SOUND.vary;
+  gain.gain.value = volume * Math.pow(SOUND.farVolume, k) * calm * (0.88 + Math.random() * 0.12);
+  // 越遠，低音和高音都越少，聽起來就像在遠處
+  const low = c.createBiquadFilter(), high = c.createBiquadFilter();
+  low.type = 'highpass';
+  low.frequency.value = 25 * Math.pow(SOUND.farLow / 25, k);
+  high.type = 'lowpass';
+  high.frequency.value = name === 'cast' ? SOUND.castHigh : 16000 * Math.pow(SOUND.farHigh / 16000, k);
+  src.connect(low);
+  low.connect(high);
+  high.connect(gain);
+  if (c.createStereoPanner) {
+    const pan = c.createStereoPanner();
+    pan.pan.value = Math.max(-0.6, Math.min(0.6, (dx - dy) / 500));
+    gain.connect(pan);
+    pan.connect(sound.out);
+  } else gain.connect(sound.out);
+  src.start();
+}
+
+// 聲音開關：在「裝備」下面
+(() => {
+  const b = document.createElement('button');
+  b.id = 'soundToggle';
+  const show = () => {
+    b.setAttribute('aria-label', sound.on ? '關閉聲音' : '打開聲音');
+    b.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
+      '<path d="M4 9.5v5h3.5L12 18.5v-13L7.500 9.5z" fill="currentColor" stroke-linejoin="round"/>' +
+      (sound.on ? '<path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/>' : '<path d="M16 9.500l5 5M21 9.500l-5 5"/>') + '</svg>';
+    b.classList.toggle('off', !sound.on);
+  };
+  b.addEventListener('pointerdown', e => e.stopPropagation()); // 不要觸發遊戲的「點一下重來」
+  b.addEventListener('click', () => {
+    sound.on = !sound.on;
+    try { localStorage.setItem(SOUND_KEY, sound.on ? 'on' : 'off'); } catch (e) { /* 存不了就算了 */ }
+    if (sound.on) unlockSound();
+    else if (sound.ctx) sound.ctx.suspend().catch(() => {});
+    show();
+  });
+  show();
+  document.body.appendChild(b);
+})();

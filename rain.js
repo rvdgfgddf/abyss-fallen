@@ -75,6 +75,7 @@ function updateRain(dt) {
   rain.left -= dt;
   if (rain.left <= 0) setRain(!rain.on);
   rain.amount = clamp(rain.amount + (rain.on ? dt : -dt) / RAIN.fade, 0, 1);
+  updateRainSound(rain.amount);
   rain.wet = clamp(rain.wet + (rain.amount > 0.2 ? dt / 20 : -dt / 60), 0, 1);
   if (rain.amount > 0.6) {
     rain.boltIn -= dt;

@@ -79,6 +79,7 @@
 
   if (DEV_MODE) { // 讓開右上角的開發者面板
     openButton.style.right = 'calc(232px + var(--safe-r))';
+    document.getElementById('soundToggle').style.right = openButton.style.right;
     if (window.innerWidth >= 700) panel.style.right = 'calc(232px + var(--safe-r))';
   }
 

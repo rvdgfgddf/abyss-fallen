@@ -82,7 +82,7 @@ function drawReflection(p, c, hw, hh, zoom, near, visible) {
         flip(s, () => g.drawImage(st.c, s.sx + st.x * q, s.sy + st.y * q, st.w * q, st.h * q));
       } else if (sp.c) flip(s, () => drawProp(m, s));
     }
-    const who = visible.filter(m => inside(toScreen(m.x, m.y), 40, 14));
+    const who = visible.filter(m => inside(toScreen(m.x, m.y), 85, 60));
     for (const m of who) flip(toScreen(m.x, m.y), () => drawMonster(m));
     const ps = toScreen(player.x, player.y), self = !player.jump && player.hp > 0 && inside(ps, 60, 24);
     if (self) flip(ps, () => drawMage(ps));

@@ -84,6 +84,24 @@
 
   button('打一道閃電', () => strike(1));
 
+  // ---------- 聲音 ----------
+  // 輪流試聽 4 種爆炸聲，邊玩邊比較
+  group('聲音');
+  const BOOMS = { boom1: '短促有力', boom2: '火焰炸開', boom3: '碎石飛濺', boom4: '低沉轟隆' };
+  button(() => '爆炸聲：' + BOOMS[sound.boom], () => {
+    const names = Object.keys(BOOMS);
+    sound.boom = names[(names.indexOf(sound.boom) + 1) % names.length];
+    if (sound.ctx) loadSounds(sound.boom);
+  });
+
+  // ---------- 畫面 ----------
+  group('畫面');
+  button('傷害數字：關', b => {
+    DEV.damageText = !DEV.damageText;
+    b.textContent = DEV.damageText ? '傷害數字：開' : '傷害數字：關';
+    b.classList.toggle('on', DEV.damageText);
+  });
+
   // ---------- 生死 ----------
   group('生死');
   button('立刻死亡', () => { if (alive()) onDeath(); });
@@ -99,7 +117,7 @@
     if (!alive()) return;
     player.hp -= n;
     player.hurtFlash = 0.2;
-    addText(player.x, player.y, '-' + n, '#ff5544');
+    addDamageText(player.x, player.y, '-' + n, '#ff5544');
     if (player.hp <= 0) onDeath();
   });
   hurt(10);
