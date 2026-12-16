@@ -23,10 +23,24 @@
     font: 600 15px/1.5 "Microsoft JhengHei", "PingFang TC", sans-serif;
     text-shadow: 0 0 6px #000; pointer-events: none;
   }
+  /* 墜落開場全黑時，先藏起文字和按鈕 */
+  #hud, #equipOpen { transition: opacity 0.8s; }
+  /* 前往下一層的按鈕：找到墜落點才出現 */
+  #descend { position: fixed; left: 50%; bottom: calc(112px + var(--safe-b)); transform: translate(-50%, 8px); z-index: 4;
+    padding: 9px 18px; font: bold 15px/1.35 "Songti TC", "STSong", "Noto Serif TC", "PMingLiU", serif; letter-spacing: 1px; white-space: nowrap;
+    color: #f0a860; text-shadow: 0 -1px 0 #000; cursor: pointer; border: 2px solid; border-radius: 0;
+    background: linear-gradient(#3a211a, #1a0e0b); border-color: #7a4630 #1a0c08 #0c0504 #5a3020;
+    box-shadow: 0 0 0 1px #000, 0 0 16px rgba(255,80,20,0.28); opacity: 0; pointer-events: none; transition: opacity 0.5s, transform 0.5s; }
+  @media (max-height: 450px) { #descend { bottom: calc(58px + var(--safe-b)); padding: 5px 16px; } } /* 手機橫向 */
+  #descend.show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+  #descend small { display: block; font-size: 12px; font-weight: normal; letter-spacing: 0; color: #a5805c; }
+  #descend b { margin-left: 8px; color: #e0573c; }
+  .falling #hud, .falling #equipOpen { opacity: 0; pointer-events: none; }
   /* 離開回來時的結算提示 */
   #toast {
     position: fixed; top: 22%; left: 50%; transform: translate(-50%, -10px);
     padding: 14px 26px; text-align: center; pointer-events: none;
+    width: max-content; max-width: 86vw; box-sizing: border-box;
     font: 16px/1.6 "Microsoft JhengHei", "PingFang TC", serif; color: #d9b36a;
     background: linear-gradient(rgba(30,20,14,0.92), rgba(14,10,8,0.92));
     border: 1px solid #7a5a2e; box-shadow: 0 0 24px rgba(255,120,30,0.2);
@@ -50,9 +64,10 @@ if (/\bLine\//i.test(navigator.userAgent) && !new URLSearchParams(location.searc
 }
 </script>
 <!-- 每次更新程式就把 v 加 1，瀏覽器才不會新舊混用 -->
-<script src="world.js?v=24"></script>
-<script src="game.js?v=24"></script>
-<script src="equipment.js?v=24"></script>
-<script src="dev.js?v=24"></script>
+<script src="world.js?v=34"></script>
+<script src="water.js?v=34"></script>
+<script src="game.js?v=34"></script>
+<script src="equipment.js?v=34"></script>
+<script src="dev.js?v=34"></script>
 </body>
 </html>

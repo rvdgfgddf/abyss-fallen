@@ -5,14 +5,15 @@
 // =====================================================
 
 const WORLD = {
-  seed: 20261214,     // 地圖種子：同一個數字每次都會長出一樣的地圖
   graves: 112,        // 墓碑數量
   ferns: 1600,        // 蕨類數量
   fernGap: 50,        // 蕨類之間的最小距離
   grassTufts: 1320,   // 雜草數量
   sticks: 184,        // 枯枝數量
   pathWidth: 85,      // 泥土小徑的寬度（中心到路邊）
+  puddles: 120,       // 水窪數量
   decals: 360,        // 地上的濕泥、青苔斑塊數量
+  pitRadius: 42,      // 墜落點洞口的大小
   clearRadius: 170,   // 出生點附近留一塊空地
 };
 
@@ -470,6 +471,7 @@ const MAP_ART = {
   stick1: [83, 28, 39, 23],
   stick2: [163, 62, 68, 20],
   stick3: [94, 23, 47, 11],
+  pit: [260, 131, 124, 67],
 };
 
 function loadArt(name, onLoad, onFail) {
@@ -525,36 +527,85 @@ function plantSprites(kind, count, parts, fallback) {
   });
 }
 
-// 離最近的小徑中心有多遠：幾條彎彎的路，直的和橫的互相交叉
-// [離地圖中央多遠, 彎的幅度, 彎的長短, 從哪裡開始彎]
-const PATHS_X = [[-1080, 170, 330, 1.2], [0, 230, 290, 0], [1010, 190, 350, 2.6]];
-const PATHS_Y = [[-990, 180, 310, 0.7], [0, 260, 340, 0], [1100, 160, 300, 3.4]];
-function pathDistance(x, y, mapSize) {
+// 小徑：幾條彎彎的路，直的和橫的互相交叉，每張地圖都不一樣
+// 每條路：離地圖中央多遠、彎的幅度、彎的長短、從哪裡開始彎
+function makePaths(rng, mapSize) {
+  const lanes = () => {
+    // 每個方向有一條路經過中央（出生點），兩側再各加一兩條
+    const out = [];
+    const add = off => {
+      const amp = 130 + rng() * 130, len = 290 + rng() * 110, ph = rng() * 6.28;
+      out.push({ off: off === 0 ? -amp * Math.sin(ph) : off, amp, len, ph });
+    };
+    add(0);
+    for (const side of [-1, 1]) {
+      const n = rng() < 0.3 ? 2 : 1;
+      for (let i = 0; i < n; i++) add(side * mapSize * (n === 1 ? 0.2 + rng() * 0.16 : 0.17 + i * 0.19 + rng() * 0.05));
+    }
+    return out;
+  };
+  return { across: lanes(), down: lanes() };
+}
+
+// 離最近的小徑中心有多遠
+function pathDistance(x, y, mapSize, paths) {
   const u = x - mapSize / 2, v = y - mapSize / 2;
   let best = Infinity;
-  for (const [off, amp, len, ph] of PATHS_X) best = Math.min(best, Math.abs(v - off - amp * Math.sin(u / len + ph)) / 1.27);
-  for (const [off, amp, len, ph] of PATHS_Y) best = Math.min(best, Math.abs(u - off - amp * Math.sin(v / len + ph)) / 1.27);
+  for (const p of paths.across) best = Math.min(best, Math.abs(v - p.off - p.amp * Math.sin(u / p.len + p.ph)) / 1.27);
+  for (const p of paths.down) best = Math.min(best, Math.abs(u - p.off - p.amp * Math.sin(v / p.len + p.ph)) / 1.27);
   return best;
 }
 
-// ---------- 建立整個世界 ----------
-function buildWorld(mapSize) {
-  const rng = makeRng(WORLD.seed);
+// 圖片只載入一次，換地圖時重複使用
+let worldArt = null;
+function loadWorldArt() {
   const res = Math.min(window.devicePixelRatio || 1, 2);
-
   const ground = { tex: null, scale: 1 };
   loadArt('ground',
     img => { ground.tex = img; ground.scale = GROUND_ART_WORLD / img.width; },
     () => { ground.tex = makeGroundTexture(makeRng(1)); ground.scale = GROUND_TEX_WORLD / GROUND_TEX_PX; });
-
   const kinds = ['round', 'square', 'cross', 'broken', 'square', 'round', 'broken', 'round'];
   const fernSprites = plantSprites('fern', 8, 'blrcf', r => makeFern(r, res));
   const grassSprites = plantSprites('grass', 4, 'g', r => makeGrass(r, res));
   const graveSprites = artSprites('grave', 8, (r, i) => makeGrave(r, res, kinds[i]));
   const stickSprites = artSprites('stick', 4, () => ({})); // 沒載到枯枝就不畫
 
+  // 墜落點（圖片載不到時，用簡單的黑洞代替）
+  const [w, h, ax, ay] = MAP_ART.pit;
+  const pitSprite = { c: null, w, h, ax, ay };
+  loadArt('pit', img => { pitSprite.c = img; }, () => {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d');
+    for (const [k, col] of [[1.25, 'rgba(40,28,18,0.7)'], [1, '#0a0504'], [0.6, '#2a0a04']]) {
+      g.fillStyle = col;
+      g.beginPath(); g.ellipse(ax, ay, 55 * k, 28 * k, 0, 0, Math.PI * 2); g.fill();
+    }
+    pitSprite.c = c;
+  });
+
+  // 積水：w = 水，g = 水邊的反光點（tools/make_puddles.py 產生；載不到就不畫）
+  const puddleSprites = Array.from({ length: 6 }, (_, i) => {
+    const spr = { water: null, glint: null };
+    loadArt('puddle' + i + 'w', c => { spr.water = c; }, () => {});
+    loadArt('puddle' + i + 'g', c => { spr.glint = c; }, () => {});
+    return spr;
+  });
+
+  const rng = makeRng(7);
   const mudBlob = makeBlob(rng, 'rgba(18,12,8,0.16)', 70);
   const mossBlob = makeBlob(rng, 'rgba(16,20,10,0.2)', 60);
+  return { ground, fernSprites, grassSprites, graveSprites, stickSprites, pitSprite, puddleSprites, mudBlob, mossBlob };
+}
+
+// ---------- 建立整個世界 ----------
+// seed：地圖種子，不同的數字長出不同的地圖（同一個數字每次都一樣）
+function buildWorld(mapSize, seed) {
+  const rng = makeRng(seed);
+  worldArt = worldArt || loadWorldArt();
+  const { ground, fernSprites, grassSprites, graveSprites, stickSprites, pitSprite, puddleSprites, mudBlob, mossBlob } = worldArt;
+  const paths = makePaths(rng, mapSize);
+  const lushPhase = [rng() * 6.28, rng() * 6.28, rng() * 6.28]; // 哪裡茂密、哪裡是空地
 
   const cx = mapSize / 2, cy = mapSize / 2;
   const nearCenter = (x, y, r) => Math.hypot(x - cx, y - cy) < r;
@@ -564,12 +615,20 @@ function buildWorld(mapSize) {
   const props = [];
   const graveGrid = makeGrid(mapSize, 160), fernGrid = makeGrid(mapSize, 100);
 
+  // 墜落點：每張地圖只有一個，離出生點有一段距離，要探索才找得到
+  const pit = { type: 'pit', x: cx, y: cy, r: WORLD.pitRadius, spr: pitSprite, scale: 1 };
+  while (nearCenter(pit.x, pit.y, mapSize * 0.25)) {
+    pit.x = 260 + rng() * (mapSize - 520);
+    pit.y = 260 + rng() * (mapSize - 520);
+  }
+  const nearPit = (x, y, r) => Math.hypot(x - pit.x, y - pit.y) < r;
+
   // 墓碑：不放在路中間
   const graves = [];
   let tries = 0;
   while (graves.length < WORLD.graves && tries++ < 20000) {
     const x = 80 + rng() * (mapSize - 160), y = 80 + rng() * (mapSize - 160);
-    if (nearCenter(x, y, WORLD.clearRadius + 40) || pathDistance(x, y, mapSize) < WORLD.pathWidth + 10) continue;
+    if (nearCenter(x, y, WORLD.clearRadius + 40) || pathDistance(x, y, mapSize, paths) < WORLD.pathWidth + 10 || nearPit(x, y, 200)) continue;
     if (graveGrid.near(x, y, 130, gv => Math.hypot(gv.x - x, gv.y - y) < 130)) continue;
     const scale = 0.85 + rng() * 0.3;
     const gv = { type: 'grave', x, y, spr: pick(graveSprites), scale, r: 15 * scale };
@@ -578,16 +637,41 @@ function buildWorld(mapSize) {
     props.push(gv);
   }
 
+  // 水窪：大多積在小徑上，離墓碑和墜落點遠一點；出生點附近一定有一個
+  const puddles = [], puddleGrid = makeGrid(mapSize, 200), prng = makeRng(seed + 77);
+  const onPuddle = (x, y, gap) => puddleGrid.near(x, y, 100 + gap, p => Math.hypot(p.x - x, p.y - y) < p.r * 0.5 + gap);
+  tries = 0;
+  while (puddles.length < WORLD.puddles && tries++ < 20000) {
+    const first = puddles.length === 0, a = prng() * 6.28;
+    const x = first ? cx + Math.cos(a) * 120 : 140 + prng() * (mapSize - 280);
+    const y = first ? cy + Math.sin(a) * 120 : 140 + prng() * (mapSize - 280);
+    const r = first ? 120 : 85 + prng() * 65; // 整片積水的範圍（裡面大部分還是泥土）
+    if (!first) {
+      if (nearCenter(x, y, 230) || nearPit(x, y, 190)) continue;
+      if (pathDistance(x, y, mapSize, paths) > WORLD.pathWidth * 0.8 && prng() < 0.85) continue;
+      if (puddleGrid.near(x, y, 190, p => Math.hypot(p.x - x, p.y - y) < 190)) continue;
+    }
+    if (graveGrid.near(x, y, r + 110, gv => {
+      if (Math.hypot(gv.x - x, gv.y - y) < r * 0.45 + 22) return true;
+      // 水窪正前方的墓碑會擋住水面
+      const down = (gv.x + gv.y - x - y) / 2, side = gv.x - gv.y - x + y;
+      return down > 0 && down < r * 0.35 + 55 && Math.abs(side) < r * 0.7;
+    })) continue;
+    const p = { x, y, r, spr: puddleSprites[Math.floor(prng() * 6)], flip: prng() < 0.5 ? -1 : 1, mirror: [] };
+    puddles.push(p);
+    puddleGrid.add(p);
+  }
+
   // 蕨類：長在小徑兩旁，一片一片的，彼此不要擠在一起
   const decals = [];
   const ferns = [];
   tries = 0;
   while (ferns.length < WORLD.ferns && tries++ < WORLD.ferns * 12) {
     const x = rng() * mapSize, y = rng() * mapSize;
-    const d = pathDistance(x, y, mapSize);
-    if (d < WORLD.pathWidth || nearCenter(x, y, WORLD.clearRadius)) continue;
+    const d = pathDistance(x, y, mapSize, paths);
+    if (d < WORLD.pathWidth || nearCenter(x, y, WORLD.clearRadius) || nearPit(x, y, 135) || onPuddle(x, y, 22)) continue;
     // 用緩慢起伏的數值決定哪裡茂密、哪裡是空地
-    const lush = Math.sin(x / 97 + 1.3) + Math.sin(y / 113 + 4.1) + Math.sin((x + y) / 151);
+    const lush = Math.sin(x / 97 + lushPhase[0]) + Math.sin(y / 113 + lushPhase[1]) + Math.sin((x + y) / 151 + lushPhase[2]);
     if (lush < 0 && rng() < 0.93) continue;
     if (fernGrid.near(x, y, WORLD.fernGap, f => Math.hypot(f.x - x, f.y - y) < WORLD.fernGap)) continue;
     // 墓碑正前方不要被蓋住
@@ -618,7 +702,7 @@ function buildWorld(mapSize) {
   // 雜草：路邊比較多，路中間很少
   for (let i = 0; i < WORLD.grassTufts; i++) {
     const x = rng() * mapSize, y = rng() * mapSize;
-    if (nearCenter(x, y, 70) || (pathDistance(x, y, mapSize) < WORLD.pathWidth * 0.75 && rng() < 0.85)) continue;
+    if (nearCenter(x, y, 70) || nearPit(x, y, 85) || onPuddle(x, y, 4) || (pathDistance(x, y, mapSize, paths) < WORLD.pathWidth * 0.75 && rng() < 0.85)) continue;
     props.push({ type: 'grass', alpha: 1, x, y, spr: pick(grassSprites), scale: 0.65 + rng() * 0.5 });
   }
 
@@ -639,5 +723,13 @@ function buildWorld(mapSize) {
 
   const propGrid = makeGrid(mapSize, 200);
   for (const p of props) propGrid.add(p);
-  return { ground, decals, props, propGrid, graves, graveGrid, sticks };
+  // 每個水窪後面有哪些墓碑和草，倒影會映在水裡
+  for (const p of puddles) {
+    propGrid.near(p.x, p.y, p.r + 110, o => {
+      const side = (o.x - o.y) - (p.x - p.y), up = (p.x + p.y - o.x - o.y) / 2;
+      if (Math.abs(side) < p.r * 1.5 + 50 && up > -p.r * 0.5 && up < p.r * 0.75 + 75) p.mirror.push(o);
+    });
+    p.mirror.sort((a, b) => a.x + a.y - b.x - b.y);
+  }
+  return { seed, paths, pit, puddles, ground, decals, props, propGrid, graves, graveGrid, sticks };
 }

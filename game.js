@@ -51,6 +51,11 @@ const CONFIG = {
   xpBase: 50,              // 升級需要的經驗 = xpBase × 等級^xpGrowth
   xpGrowth: 1.5,           // 越大，後面的等級越難升
 
+  // 墜淵層數：從墜落點往下一層，怪物會更強、經驗更多（第 1 層就是上面的數值）
+  depthSpeed: 4,           // 每深一層，怪物追人快多少
+  depthDamage: 2,          // 每深一層，怪物每次多多少傷害
+  depthXp: 5,              // 每深一層，每隻怪多多少經驗
+
   // 網頁被暫停（手機背景、鎖螢幕、電腦睡眠）後回來
   awayMaxHours: 8,         // 最多算幾小時
   awaySimulateMinutes: 10, // 前幾分鐘真的一步步補跑，其餘用打怪速度估算
@@ -60,7 +65,8 @@ const CONFIG = {
 
 // ---------- 畫布 ----------
 const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
+let ctx = canvas.getContext('2d'); // 畫水面倒影時會暫時換成另一張畫布
+let mirrored = false;               // 正在畫倒影（倒影不用畫腳下的影子）
 const hud = document.getElementById('hud');
 let W = 0, H = 0, DPR = 1;
 let SAFE = { l: 0, r: 0, b: 0 }; // 手機瀏海、底部橫條佔掉的寬度
@@ -101,7 +107,7 @@ function toScreen(x, y) {
 // ---------- 地圖 ----------
 const MAP_SIZE = CONFIG.mapTiles * CONFIG.tile;
 // 場景（泥土地、草叢、墓碑）在 world.js 裡產生
-const world = buildWorld(MAP_SIZE);
+let world = null;         // 現在的地圖，每次 reset() 都會隨機產生一張新的
 let groundPattern = null; // 地面圖片載好之後才建立
 
 // 從 (ax, ay) 到 (bx, by) 的直線上，最先擋住的墓碑（沒有就回傳 null）
@@ -123,7 +129,10 @@ function blockingGrave(ax, ay, bx, by, pad) {
 // 朝 (ux, uy) 方向走 step 的距離；前面有墓碑的話自動往旁邊繞
 function moveWithSteering(e, ux, uy, step, radius) {
   const look = 45; // 往前看多遠
-  const g = blockingGrave(e.x, e.y, e.x + ux * look, e.y + uy * look, radius);
+  let g = blockingGrave(e.x, e.y, e.x + ux * look, e.y + uy * look, radius);
+  // 墜落點是個洞，也要繞過去（除非就是要跳下去）
+  const pit = world.pit;
+  if (!g && !(e === player && descending) && Math.hypot(e.x + ux * look - pit.x, e.y + uy * look - pit.y) < pit.r + radius) g = pit;
   if (g) {
     // 墓碑在左邊就往右偏，在右邊就往左偏
     const side = ux * (g.y - e.y) - uy * (g.x - e.x) > 0 ? -1 : 1;
@@ -137,12 +146,14 @@ function moveWithSteering(e, ux, uy, step, radius) {
 
 // 墓碑會擋路：把角色或怪物推出墓碑外
 function pushOutOfGraves(e, radius) {
-  world.graveGrid.near(e.x, e.y, 20 + radius, g => {
+  const push = g => {
     const dx = e.x - g.x, dy = e.y - g.y;
     const d = Math.hypot(dx, dy) || 0.01;
     const min = g.r + radius;
     if (d < min) { e.x = g.x + dx / d * min; e.y = g.y + dy / d * min; }
-  });
+  };
+  world.graveGrid.near(e.x, e.y, 20 + radius, push);
+  if (!(e === player && descending)) push(world.pit); // 也不會掉進墜落點
 }
 
 // ---------- 視野與迷霧 ----------
@@ -192,13 +203,6 @@ function explore(force) {
 function exploredValue(x, y) {
   return explored[clamp(Math.floor(y / FOG_CELL), 0, FOG_N - 1) * FOG_N + clamp(Math.floor(x / FOG_CELL), 0, FOG_N - 1)];
 }
-// 存檔用：每格變成一個 0～f 的字
-function packExplored() { return Array.from(explored, v => Math.round(v * 15).toString(16)).join(''); }
-function unpackExplored(str) {
-  if (typeof str !== 'string' || str.length !== explored.length) return;
-  for (let i = 0; i < explored.length; i++) explored[i] = (parseInt(str[i], 16) || 0) / 15;
-  exploredDirty = true;
-}
 
 // ---------- 遊戲狀態 ----------
 let player, monsters, fireballs, particles, texts;
@@ -212,11 +216,12 @@ let deathInfo = null;   // 死亡時的資料（顯示在死亡畫面）
 function onDeath() {
   player.hp = 0;
   gameOver = true;
-  deathInfo = { level, kills, time, best: bestLevel };
+  deathInfo = { level, kills, time, best: bestLevel, depth };
   // 玩家這時候看不到畫面（切到別的分頁、或回來時正在補跑）→ 留下回放
   if (document.hidden || backlog > 0.5) captureReplay = true;
   level = 1;
   xp = 0;
+  depth = 1; // 下一世從第 1 層開始
   saveGame();
 }
 
@@ -254,6 +259,7 @@ function levelUpFx(x, y) {
 }
 
 function reset() {
+  world = buildWorld(MAP_SIZE, 1 + Math.floor(Math.random() * 1e9));
   player = {
     x: MAP_SIZE / 2, y: MAP_SIZE / 2,
     hp: CONFIG.playerHp, mana: CONFIG.playerMana, castTimer: 0, facing: 0, walking: false, hurtFlash: 0,
@@ -273,7 +279,9 @@ function reset() {
   time = 0;
   gameOver = false;
   recFrames = [];
-  // 新的一世：地圖重新變成全黑，只看得到出生點四周
+  pitFound = false;
+  descending = false;
+  // 地圖重新變成全黑，只看得到出生點四周
   explored.fill(0);
   explore(true);
   exploredDirty = true;
@@ -281,6 +289,83 @@ function reset() {
   let guard = 0;
   while (monsters.length < CONFIG.maxMonsters && guard++ < 100) spawnPack(WORLD.clearRadius + 150);
 }
+
+// 換一張新地圖繼續冒險：等級、生命、魔力、擊殺數、層數都留著
+function enterNewMap() {
+  const { hp, mana } = player, k = kills, t = time;
+  reset();
+  player.hp = hp; player.mana = mana;
+  kills = k; time = t;
+  fadeIn = 1;
+}
+let entering = false; // 剛打開網頁，正在補跑離開的時間；補完就換一張新地圖
+let fadeIn = 1;       // 剛進入地圖，畫面從黑慢慢亮起（1 = 全黑，0 = 全亮）
+
+// ---------- 墜淵：每張地圖有一個墜落點，可以選擇往下一層 ----------
+let depth = 1;          // 現在在第幾層（存檔會記住；死了回到第 1 層）
+let pitFound = false;   // 這張地圖的墜落點找到了沒
+let descending = false; // 玩家選了要下去，法師正在走過去
+const JUMP_TIME = 0.8;  // 跳下去的動作幾秒
+
+function floorSpeed() { return CONFIG.monsterSpeed + CONFIG.depthSpeed * (depth - 1); }
+function floorDamage() { return CONFIG.monsterDamage + CONFIG.depthDamage * (depth - 1); }
+function floorXp() { return CONFIG.monsterXp + CONFIG.depthXp * (depth - 1); }
+
+// 墜落點進入視野 → 發現了
+function lookForPit() {
+  if (pitFound || sightAlpha(world.pit) < 0.5) return;
+  pitFound = true;
+  addText(world.pit.x, world.pit.y, '發現墜落點', '#ff8a4a', 2.6, true);
+}
+// 跳下去的動作：法師移到洞口中央往下掉
+function updateJump(dt) {
+  player.jump += dt;
+  player.walking = false;
+  player.x += (world.pit.x - player.x) * Math.min(1, dt * 7);
+  player.y += (world.pit.y - player.y) * Math.min(1, dt * 7);
+}
+// 到下一層
+function descend() {
+  depth++;
+  enterNewMap();
+  saveGame();
+  beginFall();
+}
+
+// ---------- 墜落開場：往下一層時，先墜落，浮現地名，再慢慢亮起來 ----------
+const FALL = {
+  text: 0.9,   // 「正在進入墜淵」到第幾秒
+  name: 2.4,   // 地名到第幾秒，然後地圖開始亮起
+  end: 3.4,    // 到第幾秒完全亮
+};
+const PLACE_A = ['枯骨', '無名', '血霧', '沉默', '腐葉', '斷碑', '寒鴉', '灰燼', '哭嚎', '遺忘', '暗月', '鏽刃', '殘燭', '黑泥', '無歸', '殘夢'];
+const PLACE_B = ['墓園', '荒塚', '葬地', '亡者林', '墳場', '幽徑', '埋骨地', '古墓群', '長眠地', '亂葬崗'];
+let intro = null;       // 正在播放的墜落開場：t = 播到第幾秒，name = 地名
+let pendingToast = null; // 開場時先不顯示的提示，地圖亮起來再出現
+
+// 地名由地圖種子決定：同一張地圖永遠是同一個名字
+function placeName(seed) {
+  const rng = makeRng(seed ^ 0x5bd1e995);
+  return PLACE_A[Math.floor(rng() * PLACE_A.length)] + PLACE_B[Math.floor(rng() * PLACE_B.length)];
+}
+function beginFall() {
+  // 玩家看不到畫面（在背景、或正在補跑離開的時間）就不用播
+  if (document.hidden || entering || awayReport) return;
+  fadeIn = 0;
+  intro = { t: 0, name: placeName(world.seed) };
+}
+function endFall() {
+  intro = null;
+  flushToast();
+}
+function flushToast() {
+  if (!pendingToast) return;
+  const html = pendingToast;
+  pendingToast = null;
+  showToast(html);
+}
+// 地圖還沒開始亮起來：遊戲先停著，等玩家看得到才開始
+function fallPaused() { return intro !== null && intro.t < FALL.name; }
 
 // ---------- 縮放畫面：手機兩指開合，電腦用滑鼠滾輪 ----------
 const ZOOM_KEY = 'abyss-fallen-zoom';
@@ -331,8 +416,10 @@ document.addEventListener('gesturestart', e => e.preventDefault());
 
 // 遊戲結束後點一下重來
 window.addEventListener('pointerdown', () => {
+  if (entering) return;         // 還在補跑離開的時間
+  if (fallPaused()) { intro.t = FALL.name; return; } // 墜落開場：點一下直接亮起來
   if (replaying) endReplay();   // 回放中：跳過回放
-  else if (gameOver) reset();   // 死亡畫面：重來
+  else if (gameOver) { reset(); fadeIn = 1; } // 死亡畫面：換一張新地圖重來
 });
 
 // ---------- 怪物：一小群一小群住在地圖各處 ----------
@@ -341,6 +428,7 @@ function findSpot(minDist) {
   for (let i = 0; i < 60; i++) {
     const x = rand(120, MAP_SIZE - 120), y = rand(120, MAP_SIZE - 120);
     if (Math.hypot(x - player.x, y - player.y) < minDist) continue;
+    if (Math.hypot(x - world.pit.x, y - world.pit.y) < world.pit.r + 50) continue;
     if (world.graveGrid.near(x, y, 60, g => Math.hypot(g.x - x, g.y - y) < g.r + 40)) continue;
     return { x, y };
   }
@@ -544,6 +632,7 @@ function step() {
     rateSeconds += STEP;
     rateKills += Math.max(0, kills - k0);
     recordFrame();
+    if (player.jump > JUMP_TIME && !gameOver) descend();
     if (captureReplay) { deathReplay = recFrames.slice(); captureReplay = false; }
   } else {
     curEvents = [];
@@ -571,10 +660,13 @@ function tick() {
   }
 
   let n = 0;
-  while (backlog >= STEP && n < MAX_STEPS_PER_TICK) {
+  const began = performance.now();
+  // 剛打開網頁時畫面是黑的，可以一次多算一點（每次最多算 0.08 秒），早點進入遊戲
+  while (backlog >= STEP && (n < MAX_STEPS_PER_TICK || (entering && performance.now() - began < 80))) {
     step();
     backlog -= STEP;
     n++;
+    if (intro) break; // 剛跳下去：先播墜落
   }
   // 補跑完了：顯示離開期間的結算
   if (awayReport && backlog < STEP) {
@@ -588,10 +680,16 @@ function tick() {
         kills += estKills;
         time += r.estimated;
         player.hp = Math.min(CONFIG.playerHp, player.hp + CONFIG.hpRegen * r.estimated); // 這段時間也會回血
-        gainXp(estKills * CONFIG.monsterXp, true);
+        gainXp(estKills * floorXp(), true);
       }
       showAwayReport(r.away, kills - r.killsBefore, r.capped, r.levelBefore);
     }
+  }
+  // 剛打開網頁：離開的時間補完了，從一張全黑的新地圖開始（補跑時死掉的話，先看死亡畫面）
+  if (entering && backlog < STEP) {
+    entering = false;
+    if (!gameOver) enterNewMap();
+    flushToast();
   }
 }
 
@@ -604,6 +702,7 @@ function formatDuration(sec) {
 
 let toastTimer = null;
 function showToast(html) {
+  if (entering || intro) { pendingToast = html; return; }
   const el = document.getElementById('toast');
   el.innerHTML = html;
   el.classList.add('show');
@@ -629,6 +728,7 @@ const SAVE_KEY = DEV_MODE ? 'abyss-fallen-dev-save' : 'abyss-fallen-save';
 
 function saveGame() {
   if (replaying) return; // 回放中顯示的是過去的畫面，不能存（死亡時已經存好了）
+  if (entering && !gameOver) return; // 離開的時間還沒補完就關掉：保留原本的存檔，下次再補
   const data = {
     v: 1,
     level, xp, bestLevel,
@@ -637,7 +737,7 @@ function saveGame() {
     // 目前的生命和魔力：重新整理不會補滿（死了就是新的一世，從滿血開始）
     hp: gameOver ? CONFIG.playerHp : player.hp,
     mana: gameOver ? CONFIG.playerMana : player.mana,
-    explored: gameOver ? '' : packExplored(), // 走過的地方（死了就全部重來）
+    depth,                    // 在墜淵第幾層
     rateSeconds, rateKills,   // 打怪速度（離開太久時估算用）
     lastSeen: Date.now(),     // 最後一次存檔的時間
   };
@@ -656,30 +756,166 @@ function loadGame() {
   // 舊存檔沒有記生命和魔力，就當作是滿的
   if (data.hp > 0) player.hp = Math.min(CONFIG.playerHp, data.hp);
   if (data.mana >= 0) player.mana = Math.min(CONFIG.playerMana, data.mana);
-  unpackExplored(data.explored);
-  explore(true); // 出生點四周一定看得到
+  depth = Math.max(1, Math.floor(data.depth) || 1);
   rateSeconds = Math.max(0, data.rateSeconds || 0);
   rateKills = Math.max(0, data.rateKills || 0);
   // 從上次存檔的時間開始算：關掉網頁這段期間，法師也在掛機（最多算 8 小時）
-  if (data.lastSeen && data.lastSeen < Date.now()) lastTick = data.lastSeen;
+  if (data.lastSeen && data.lastSeen < Date.now()) { lastTick = data.lastSeen; entering = true; }
 }
 
 loadGame();
+if (depth > 1) enterNewMap(); // 怪物要照這一層的強度重新產生
 setInterval(saveGame, 5000);                    // 每 5 秒存一次
 document.addEventListener('visibilitychange', saveGame); // 切走、切回來時存
 window.addEventListener('pagehide', saveGame);  // 關掉網頁、重新整理時存
 
+// 往上飄的火星：看起來像自己正在往下墜
+const FALL_EMBERS = (() => {
+  const rng = makeRng(31);
+  return Array.from({ length: 70 }, () => {
+    const near = rng(); // 越近的越大、越快、越亮
+    return { x: rng(), y: rng(), near: near * near, sway: rng() * 6.28 };
+  });
+})();
+
+function updateFall(dt) {
+  intro.t += dt;
+  if (intro.t >= FALL.end) endFall();
+}
+
+function drawFall() {
+  const { t, name } = intro, now = performance.now() / 1000;
+  const ramp = (a, b) => clamp((t - a) / (b - a), 0, 1);
+  const open = ramp(FALL.name, FALL.end); // 0 = 全黑，1 = 地圖全亮
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1 - open * open * (3 - 2 * open);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  // 深淵底下透上來的暗紅色光
+  const show = Math.min(1, t / 0.4) * (1 - open);
+  const g = ctx.createRadialGradient(W / 2, H * 1.15, 0, W / 2, H * 1.15, H * 0.75);
+  g.addColorStop(0, 'rgba(120,26,8,0.55)');
+  g.addColorStop(1, 'rgba(60,8,2,0)');
+  ctx.globalAlpha = show;
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // 火星
+  ctx.globalCompositeOperation = 'lighter';
+  for (const e of FALL_EMBERS) {
+    const k = (e.y + now * (0.16 + e.near * 0.75)) % 1;
+    const x = e.x * W + Math.sin(now * 1.3 + e.sway) * 12, y = H * (1.08 - k * 1.16);
+    const len = 3 + e.near * 34, r = 3 + e.near * 9;
+    const a = show * (0.25 + e.near * 0.75) * Math.min(1, (1 - k) * 2);
+    ctx.globalAlpha = a * 0.6;
+    ctx.drawImage(SPRITE.red, x - r, y - r, r * 2, r * 2);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = e.near > 0.4 ? '#ffa050' : '#c8501e';
+    ctx.fillRect(x - 0.6 - e.near * 0.5, y, 1.2 + e.near, len);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // 文字
+  const serif = '"Songti TC", "Noto Serif TC", "PMingLiU", "Microsoft JhengHei", serif';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = 'rgba(0,0,0,0.9)';
+  ctx.shadowBlur = 8 * DPR;
+  const a1 = ramp(0, 0.3) * (1 - ramp(FALL.text - 0.25, FALL.text));
+  if (a1 > 0) {
+    ctx.globalAlpha = a1 * (0.8 + 0.2 * Math.sin(now * 2.5));
+    ctx.fillStyle = '#b08a5c';
+    ctx.font = `20px ${serif}`;
+    ctx.fillText('正在進入墜淵……', W / 2, H * 0.46);
+  }
+  const a2 = ramp(FALL.text, FALL.text + 0.45) * (1 - ramp(FALL.name + 0.3, FALL.end));
+  if (a2 > 0) {
+    const size = clamp(Math.min(W * 0.115, H * 0.13), 30, 62), y = H * 0.46;
+    ctx.globalAlpha = a2 * 0.85;
+    ctx.fillStyle = '#a08a68';
+    ctx.font = `${Math.round(size * 0.36)}px ${serif}`;
+    ctx.fillText(`墜淵第 ${depth} 層`, W / 2, y - size * 0.95);
+    ctx.globalAlpha = a2;
+    ctx.fillStyle = '#d9b36a';
+    ctx.font = `bold ${size}px ${serif}`;
+    ctx.fillText(name.split('').join(' '), W / 2, y + size * 0.25, W - 40);
+    // 地名下面一條兩端漸淡的細線
+    const lw = Math.min(W * 0.6, size * 6), line = ctx.createLinearGradient(W / 2 - lw / 2, 0, W / 2 + lw / 2, 0);
+    line.addColorStop(0, 'rgba(176,64,32,0)'); line.addColorStop(0.5, 'rgba(176,64,32,1)'); line.addColorStop(1, 'rgba(176,64,32,0)');
+    ctx.fillStyle = line;
+    ctx.fillRect(W / 2 - lw / 2, y + size * 0.65, lw, 1.5);
+  }
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+  ctx.globalAlpha = 1;
+}
+
+// 剛進入地圖：從黑慢慢亮起來。補跑離開的時間時維持全黑
+let enteringFor = 0;
+function drawFade(dt) {
+  if (entering) enteringFor += dt;
+  else fadeIn = Math.max(0, fadeIn - dt / 0.9);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = entering ? 1 : fadeIn * fadeIn * (3 - 2 * fadeIn);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  if (entering && enteringFor > 0.5) { // 很快就好的話不用顯示文字
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#8a7450';
+    ctx.font = '16px "Microsoft JhengHei", "PingFang TC", serif';
+    ctx.fillText('結算離開期間的收穫……', W / 2, H / 2);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 「前往下一層」的按鈕：找到墜落點才會出現，不理它就繼續留在這一層
+const descendButton = document.createElement('button');
+descendButton.id = 'descend';
+document.body.appendChild(descendButton);
+descendButton.addEventListener('pointerdown', e => e.stopPropagation());
+descendButton.addEventListener('click', () => {
+  if (pitFound && !player.jump && !gameOver && !replaying) { descending = !descending; player.spot = null; }
+});
+let descendShown = '';
+function updateDescendButton() {
+  const show = pitFound && !gameOver && !replaying && !intro && !entering && !player.jump;
+  const html = !show ? '' : descending
+    ? '正在前往墜落點……<b>取消</b>'
+    : `前往墜淵第 ${depth + 1} 層<small>怪物更強，經驗更多</small>`;
+  if (html === descendShown) return;
+  descendShown = html;
+  if (html) descendButton.innerHTML = html; // 消失時留著文字，淡出才好看
+  descendButton.classList.toggle('show', show);
+  descendButton.classList.toggle('going', descending);
+}
+
+// 開場全黑的時候，把左上角的文字和裝備按鈕藏起來
+let hudHidden = false;
+function hideHud(hide) {
+  if (hide === hudHidden) return;
+  hudHidden = hide;
+  document.body.classList.toggle('falling', hide);
+}
+
 // 在前景：每一幀跑遊戲、畫畫面
 let lastFrame = performance.now();
 function loop(now) {
-  const dt = clamp((now - lastFrame) / 1000, 0, 0.1);
+  const real = (now - lastFrame) / 1000, dt = clamp(real, 0, 0.1);
   lastFrame = now;
   if (!document.hidden) {
     // 玩家回來了，而且補跑完了：有回放就先播
     if (!replaying && deathReplay && backlog < STEP && !awayReport) startReplay();
     if (replaying) updateReplay(dt);
+    else if (fallPaused()) lastTick = Date.now(); // 開場時遊戲先停著
     else tick();
-    draw();
+    if (intro) updateFall(clamp(real, 0, 0.4)); // 手機慢的時候，開場也不會拖長
+    hideHud(entering || fallPaused());
+    if (!entering && !fallPaused()) draw();
+    if (intro) drawFall();
+    else if (entering || fadeIn > 0) drawFade(clamp(real, 0, 0.2));
+    updateDescendButton();
   }
   requestAnimationFrame(loop);
 }
@@ -689,10 +925,14 @@ requestAnimationFrame(loop);
 // 所以另外開一個背景計時器，定時把遊戲往前推（不用畫畫面）
 const bgTimer = new Worker(URL.createObjectURL(new Blob(
   ['setInterval(() => postMessage(0), 200);'], { type: 'text/javascript' })));
-bgTimer.onmessage = () => { if (document.hidden) tick(); };
+bgTimer.onmessage = () => { if (!document.hidden) return;
+  if (intro) endFall(); // 切走了就不播開場，直接開始掛機
+  tick();
+};
 
 function update(dt) {
   time += dt;
+  if (player.jump) { updateJump(dt); return; } // 正在跳下墜落點
 
   // 怪物變少了：在遠處長出新的一群
   respawnTimer -= dt;
@@ -738,6 +978,14 @@ function update(dt) {
     player.walking = true;
     player.waypoint = null;
     if (sp.timer <= 0 || dist(player, sp) < 8) player.spot = null; // 到了（或走太久）就重新判斷
+  } else if (descending) {
+    // 玩家選了往下一層：走向墜落點，到了洞口就跳
+    const a = Math.atan2(world.pit.y - player.y, world.pit.x - player.x);
+    moveWithSteering(player, Math.cos(a), Math.sin(a), CONFIG.playerSpeed * dt, 12);
+    player.facing = a;
+    player.walking = true;
+    player.waypoint = null;
+    if (dist(player, world.pit) < world.pit.r + 14) player.jump = dt;
   } else if (seen.length) {
     // 看到怪了，但還打不到：走過去
     const m = seen[0];
@@ -763,6 +1011,7 @@ function update(dt) {
   player.x = clamp(player.x, 10, MAP_SIZE - 10);
   player.y = clamp(player.y, 10, MAP_SIZE - 10);
   explore();
+  lookForPit();
   player.hurtFlash = Math.max(0, player.hurtFlash - dt);
 
   // 保險：一直在走卻沒離開原地，就換個方向走開
@@ -808,9 +1057,9 @@ function update(dt) {
       }
       const a = Math.atan2(player.y - m.y, player.x - m.x);
       if (d > 26) {
-        moveWithSteering(m, Math.cos(a), Math.sin(a), CONFIG.monsterSpeed * dt, 12);
+        moveWithSteering(m, Math.cos(a), Math.sin(a), floorSpeed() * dt, 12);
       } else if (m.hitTimer <= 0) {
-        const dmg = DEV.god ? 0 : CONFIG.monsterDamage * DEV.damageMul;
+        const dmg = DEV.god ? 0 : floorDamage() * DEV.damageMul;
         player.hp -= dmg;
         player.hurtFlash = 0.2;
         m.hitTimer = CONFIG.monsterHitCooldown;
@@ -859,7 +1108,7 @@ function update(dt) {
   monsters = monsters.filter(m => {
     if (m.hp > 0) return true;
     kills++;
-    gainXp(CONFIG.monsterXp);
+    gainXp(floorXp());
     emitBlood(m);
     return false;
   });
@@ -868,6 +1117,7 @@ function update(dt) {
 // 這個位置能不能站（在地圖內、不在墓碑上）
 function canStand(x, y) {
   return x > 30 && y > 30 && x < MAP_SIZE - 30 && y < MAP_SIZE - 30
+    && Math.hypot(x - world.pit.x, y - world.pit.y) > world.pit.r + 16
     && !world.graveGrid.near(x, y, 40, g => Math.hypot(g.x - x, g.y - y) < g.r + 16);
 }
 
@@ -1139,6 +1389,7 @@ function collectLights() {
   const out = [];
   const flick = 0.9 + Math.random() * 0.1;
   out.push({ x: player.x, y: player.y, r: LIGHT.staff, a: (player.hp > 0 ? 0.65 : 0.45) * flick });
+  if (pitFound || exploredValue(world.pit.x, world.pit.y) > 0) out.push({ x: world.pit.x, y: world.pit.y, r: 170, a: 0.5 * flick });
   for (const f of fireballs) out.push({ x: f.x, y: f.y, r: LIGHT.fireball, a: 1.0 * flick });
   for (const l of lights) {
     const k = l.life / l.max;
@@ -1175,9 +1426,11 @@ function draw() {
   }
   ctx.globalAlpha = 1;
 
+  const visible = monsters.filter(m => sightAlpha(m) > 0.02); // 視野外的怪完全不畫
+  drawPuddles(cam, zoom, visible); // 積水和水裡的倒影（water.js）
+
   // 角色、怪物、草叢、墓碑依照前後順序畫（越下面越晚畫）
   const halfW = W / 2 / zoom + 140, halfH = H / 2 / zoom + 160;
-  const visible = monsters.filter(m => sightAlpha(m) > 0.02); // 視野外的怪完全不畫
   const things = [
     ...visible.map(m => ({ k: m.x + m.y, draw: () => drawMonster(m) })),
     { k: player.x + player.y, draw: drawPlayer },
@@ -1234,6 +1487,7 @@ function draw() {
   for (const l of lightList) drawGroundSprite(SPRITE.ground, l.x, l.y, l.r * 0.45, Math.min(1, l.a) * 0.35);
 
   // ===== 4. 本身會發光的東西（不受黑暗影響） =====
+  if (pitOnScreen(cam, zoom)) drawPitGlow();
   for (const s of scorches) {
     const ember = (s.life - (s.max - 1.2)) / 1.2; // 剛炸完的焦痕還帶一點餘燼紅光
     if (ember > 0) drawGroundSprite(SPRITE.red, s.x, s.y, 22, ember * 0.8);
@@ -1286,7 +1540,7 @@ function draw() {
   }
 
   // 法杖頂端的火光、怪物的紅眼
-  if (player.hp > 0) { // 死了法杖的火就熄了
+  if (player.hp > 0 && !player.jump) { // 死了法杖的火就熄了
     const tip = staffTip();
     ctx.globalAlpha = 0.9;
     const tipSize = 11 + Math.random() * 2;
@@ -1327,6 +1581,11 @@ function draw() {
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
 
+  if (player.jump) { // 跳下去時畫面跟著變黑
+    const k = clamp((player.jump / JUMP_TIME - 0.45) / 0.55, 0, 1);
+    ctx.fillStyle = `rgba(0,0,0,${k})`;
+    ctx.fillRect(0, 0, W, H);
+  }
   if (player.hurtFlash > 0) {
     ctx.fillStyle = `rgba(150,0,0,${player.hurtFlash})`;
     ctx.fillRect(0, 0, W, H);
@@ -1432,6 +1691,29 @@ function drawFog() {
   ctx.restore();
 }
 
+function pitOnScreen(cam, zoom) {
+  const s = toScreen(world.pit.x, world.pit.y);
+  return exploredValue(world.pit.x, world.pit.y) > 0
+    && Math.abs(s.sx - cam.sx) < W / 2 / zoom + 160 && Math.abs(s.sy - cam.sy) < H / 2 / zoom + 120;
+}
+// 墜落點深處透上來的紅光，和往上飄的火星
+function drawPitGlow() {
+  const p = world.pit, s = toScreen(p.x, p.y), t = performance.now() / 1000;
+  const pulse = 0.8 + 0.2 * Math.sin(t * 1.7) * Math.sin(t * 0.9 + 1);
+  ctx.globalAlpha = 0.75 * pulse;
+  ctx.drawImage(SPRITE.red, s.sx - 62, s.sy - 26, 124, 66);
+  ctx.globalAlpha = 0.4 * pulse;
+  ctx.drawImage(SPRITE.orange, s.sx - 34, s.sy - 4, 68, 34);
+  for (let i = 0; i < 12; i++) {
+    const k = (t * (0.16 + i % 4 * 0.05) + i * 0.618) % 1;
+    const x = s.sx + Math.sin(i * 2.4) * 36 + Math.sin(t * 1.6 + i) * 5 * k, y = s.sy + 12 - k * 74;
+    ctx.globalAlpha = Math.min(1, k * 6) * (1 - k) * 0.9;
+    ctx.fillStyle = k < 0.45 ? '#ffb060' : '#e0501c';
+    ctx.fillRect(x - 0.9, y - 0.9, 1.8, 1.8);
+  }
+  ctx.globalAlpha = 1;
+}
+
 function drawMap(cam, zoom) {
   // 地面用「世界座標」畫，再整個斜 45 度投影到畫面上
   ctx.save();
@@ -1462,6 +1744,9 @@ function drawMap(cam, zoom) {
     const s = toScreen(p.x, p.y);
     if (Math.abs(s.sx - cam.sx) < W / 2 / zoom + 120 && Math.abs(s.sy - cam.sy) < H / 2 / zoom + 80) drawProp(p, s);
   }
+  // 墜落點
+  const pit = world.pit, ps = toScreen(pit.x, pit.y);
+  if (pitOnScreen(cam, zoom)) drawProp(pit, ps);
 }
 
 // ---------- 風 ----------
@@ -1601,6 +1886,7 @@ function drawProp(p, s, visible) {
 }
 
 function drawShadow(x, y, r) {
+  if (mirrored) return;
   const s = toScreen(x, y);
   ctx.fillStyle = 'rgba(0,0,0,0.5)';
   ctx.beginPath(); ctx.ellipse(s.sx, s.sy, r, r / 2, 0, 0, Math.PI * 2); ctx.fill();
@@ -1609,8 +1895,25 @@ function drawShadow(x, y, r) {
 function drawPlayer() {
   if (player.hp <= 0) { drawPlayerFallen(); return; }
   const s = toScreen(player.x, player.y);
+  if (player.jump) {
+    // 跳下墜落點：越掉越深、越小，最後消失在黑暗裡
+    const k = Math.min(1, player.jump / JUMP_TIME), hop = Math.sin(Math.min(1, k * 2.2) * Math.PI) * 14;
+    const size = 1 - 0.65 * k * k;
+    ctx.save();
+    ctx.globalAlpha = clamp((1 - k) * 2.2, 0, 1);
+    ctx.translate(s.sx, s.sy + 46 * k * k - hop);
+    ctx.scale(size, size);
+    ctx.translate(-s.sx, -s.sy);
+    drawMage(s);
+    ctx.restore();
+    ctx.globalAlpha = 1;
+    return;
+  }
+  drawMage(s);
+}
+function drawMage(s) {
   const { hx, hy, bob } = staffTip();
-  drawShadow(player.x, player.y, 16);
+  if (!player.jump) drawShadow(player.x, player.y, 16);
   // 長袍
   ctx.fillStyle = '#3a2458';
   ctx.beginPath();
@@ -1703,6 +2006,7 @@ function drawGlowScreen(x, y, r, color) {
 function drawHud() {
   hud.style.marginTop = replaying ? '72px' : ''; // 回放時讓開上方的標題
   hud.innerHTML =
+    `墜淵第 ${gameOver && deathInfo ? deathInfo.depth : depth} 層<br>` +
     `等級 ${level}` + (bestLevel > level ? `　<span style="color:#a08a68">最高紀錄 ${bestLevel}</span>` : '') + `<br>` +
     `擊殺 ${kills}　時間 ${formatDuration(time)}`;
 
@@ -1724,9 +2028,9 @@ function drawHud() {
     ctx.fillText(`這一世練到 ${d.level} 等，擊殺 ${d.kills} 隻，撐了 ${formatDuration(d.time)}`, W / 2, H / 2, W - 24);
     ctx.fillStyle = '#a08a68';
     ctx.font = '15px "Microsoft JhengHei", sans-serif';
-    ctx.fillText(`最高紀錄 ${d.best} 等`, W / 2, H / 2 + 26);
+    ctx.fillText(`倒在墜淵第 ${d.depth || 1} 層　最高紀錄 ${d.best} 等`, W / 2, H / 2 + 26);
     ctx.fillStyle = '#c0281c';
-    ctx.fillText('硬核模式：等級已歸零，點一下從 1 等重新開始', W / 2, H / 2 + 56, W - 24);
+    ctx.fillText('硬核模式：等級已歸零，點一下從第 1 層重新開始', W / 2, H / 2 + 56, W - 24);
   }
 }
 

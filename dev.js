@@ -113,6 +113,23 @@
   });
   button('清光所有怪', () => { if (alive()) monsters = []; });
 
+  // ---------- 墜淵 ----------
+  group('墜淵');
+  button('走到墜落點旁', () => {
+    if (!alive() || player.jump) return;
+    player.x = world.pit.x + 160; player.y = world.pit.y + 60;
+    explore(true);
+  });
+  button('直接下一層', () => { if (alive() && !player.jump) descend(); });
+
+  button('走到水窪旁', () => {
+    if (!alive() || player.jump) return;
+    // 站在最近的水窪後面（先跳過腳邊這一個）
+    const p = world.puddles.filter(q => dist(q, player) > 130).sort((a, b) => dist(a, player) - dist(b, player))[0];
+    player.x = p.x - p.r * 0.8; player.y = p.y - p.r * 0.8;
+    explore(true);
+  });
+
   // ---------- 等級 ----------
   group('等級');
   button('升一級', () => { if (alive()) gainXp(xpToNext(level) - xp); });
@@ -146,7 +163,9 @@
     deathReplay = null;
     level = 1; xp = 0; bestLevel = 1;
     rateSeconds = 0; rateKills = 0;
+    depth = 1;
     reset();
+    fadeIn = 1;
     saveGame();
   });
 })();

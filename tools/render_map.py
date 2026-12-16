@@ -338,8 +338,76 @@ def pebble(rng, mat, loc, r):
     return o
 
 
+# ---------- 墜落點：地面塌陷的深洞，裂縫往外延伸，深處透出暗紅的光 ----------
+def pit(rng):
+    m = Mat('pit'); pos = m.n('ShaderNodeNewGeometry').outputs['Position']
+    xyz = m.n('ShaderNodeSeparateXYZ'); m.link(pos, xyz.inputs[0])
+    n, big, fine = m.noise(16, 8, 0.7, pos), m.noise(3.5, 5, 0.6, pos), m.noise(48, 4, 0.7, pos)
+    col = m.mix(m.ramp(n, 0.33, 0.68), (0.045, 0.029, 0.018), (0.165, 0.11, 0.068))
+    deep = m.ramp(m.math('MULTIPLY', xyz.outputs[2], -1.0), 0.02, 0.5)
+    col = m.mix(deep, col, m.mix(m.ramp(n, 0.4, 0.65), (0.008, 0.006, 0.005), (0.045, 0.034, 0.028)))
+    surf = m.finish(col, 0.95, m.bump(fine, 0.01, normal=m.bump(n, 0.05)))
+    # 洞壁深處的餘燼
+    em = m.n('ShaderNodeEmission'); em.inputs[0].default_value = (1, 0.10, 0.015, 1)
+    glow = m.math('MULTIPLY', m.ramp(m.math('MULTIPLY', xyz.outputs[2], -1.0), 0.35, 1.5), m.ramp(m.noise(7, 6, 0.65, pos), 0.44, 0.62))
+    m.link(m.math('MULTIPLY', glow, 1.7), em.inputs[1])
+    ad = m.n('ShaderNodeAddShader'); m.link(m.bsdf.outputs[0], ad.inputs[0]); m.link(em.outputs[0], ad.inputs[1])
+    # 外圈慢慢變透明，和地面接在一起
+    flat = m.n('ShaderNodeCombineXYZ'); m.link(xyz.outputs[0], flat.inputs[0]); m.link(xyz.outputs[1], flat.inputs[1])
+    ln = m.n('ShaderNodeVectorMath', operation='LENGTH'); m.link(flat.outputs[0], ln.inputs[0])
+    away = m.math('ADD', ln.outputs[1], m.math('MULTIPLY', m.math('SUBTRACT', big, 0.5), 0.9))
+    tr = m.n('ShaderNodeBsdfTransparent'); mx = m.n('ShaderNodeMixShader')
+    back = m.n('ShaderNodeNewGeometry').outputs['Backfacing']  # 洞壁的外側看不到
+    m.link(m.math('MAXIMUM', m.ramp(away, 0.78, 1.28), back), mx.inputs[0]); m.link(ad.outputs[0], mx.inputs[1]); m.link(tr.outputs[0], mx.inputs[2])
+    m.link(mx.outputs[0], m.out.inputs[0])
+
+    off = Vector([rng.uniform(0, 50) for _ in range(3)])
+    edge = lambda a: 0.6 * (1 + noise.noise(Vector((math.cos(a) * 1.3, math.sin(a) * 1.3, 0)) + off) * 0.3 + noise.noise(Vector((math.cos(a) * 5, math.sin(a) * 5, 3)) + off) * 0.13)
+    cracks = [(i / 8 * 6.283 + rng.uniform(-0.3, 0.3), rng.uniform(0.25, 0.55), rng.uniform(0.018, 0.035)) for i in range(8)]
+    A, M = 720, 150; V, F = [], []
+    for i in range(M + 1):
+        r = 0.05 + 1.5 * (i / M) ** 1.25
+        for j in range(A):
+            a = j / A * 6.283185; e = edge(a); x, y = math.cos(a) * r, math.sin(a) * r
+            rough = noise.fractal(Vector((x * 7, y * 7, 0)) + off, 1.0, 2.0, 4)
+            if r > e:
+                z = 0.05 * math.exp(-(r - e) / 0.1) + rough * 0.022
+                for ca, cl, cw in cracks:  # 裂縫：彎彎的，越遠越細
+                    q = (r - e) / cl
+                    if q < 1:
+                        d = (a - ca - noise.noise(Vector((r * 5, ca * 9, 1))) * 0.35 + math.pi) % 6.283185 - math.pi
+                        w = cw * (1 - q) + 0.004
+                        z -= 0.16 * (1 - q) * math.exp(-(d * r / w) ** 2)
+            else:
+                q = (e - r) / e
+                z = 0.05 - 1.75 * min(1, (q / 0.42)) ** 0.75 + rough * 0.13 * min(1, q * 8)
+                z -= 0.08 * math.sin(q * 34 + rough * 5) * min(1, q * 6)  # 一層一層的岩壁
+            V.append((x, y, z))
+    F = [(i * A + j, (i + 1) * A + j, (i + 1) * A + (j + 1) % A, i * A + (j + 1) % A) for i in range(M) for j in range(A)]
+    F.append(tuple(range(A - 1, -1, -1)))
+    add(mesh('pit', V, F, surf, True))
+    # 看不見的遮板：不要讓鏡頭從外圈半透明的地面看穿到洞裡
+    HV = [(math.cos(a) * (edge(a) + d), math.sin(a) * (edge(a) + d), z) for d, z in ((0.0, -0.2), (0.14, -0.04), (4, -0.04)) for a in [j / A * 6.283185 for j in range(A)]]
+    HF = [(i * A + j, (i + 1) * A + j, (i + 1) * A + (j + 1) % A, i * A + (j + 1) % A) for i in range(2) for j in range(A)]
+    add(mesh('mask', HV, HF)).is_holdout = True
+    rk = Mat('rock'); rc = rk.n('ShaderNodeTexCoord').outputs['Object']; rn = rk.noise(2.2, 7, 0.68, rc)
+    stone = rk.finish(rk.mix(rk.ramp(rn, 0.36, 0.68), (0.03, 0.026, 0.023), (0.15, 0.13, 0.11)), 0.9, rk.bump(rn, 0.3))
+    for _ in range(80):
+        a = rng.uniform(0, 6.283); r = edge(a) + rng.uniform(-0.02, 0.4) ** 1 if rng.random() < 0.75 else edge(a) + 0.03
+        s_ = 0.014 + 0.085 * rng.random() ** 3
+        o = pebble(rng, stone, (math.cos(a) * r, math.sin(a) * r, 0.03 + s_ * 0.2), s_)
+        o.rotation_euler = (rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), rng.random() * 6.28)
+    for _ in range(7):
+        a = rng.uniform(0, 6.283); r = edge(a) + rng.uniform(0.1, 0.3)
+        grass(rng, 20, 0.07, 0.06, 0.2, 0.8, (math.cos(a) * r, math.sin(a) * r, 0.02))
+    for a in (0.5, 2.5, 4.4):  # 從洞口邊緣伸出來的枯根
+        r = edge(a) + 0.06; branch(rng, 0.55, 0.013, bark_mat(), (math.cos(a) * r, math.sin(a) * r, 0.02), a + math.pi + rng.uniform(-0.5, 0.5), 2)
+    l = bpy.data.lights.new('ember', 'POINT'); l.energy = 26; l.color = (1, 0.16, 0.03); l.shadow_soft_size = 0.25
+    o = bpy.data.objects.new('ember', l); bpy.context.scene.collection.objects.link(o); o.location = (0, 0, -1.2)
+
+
 # ---------- 算一張去背圖：w × h 遊戲像素，根部在 (ax, ay) ----------
-def sprite(name, w, h, ax, ay, build, res=2, sway=False):
+def sprite(name, w, h, ax, ay, build, res=2, sway=False, floor=True):
     sc = reset()
     parts = build(random.Random(sum(ord(c) * 31 ** i for i, c in enumerate(name)) % 999983))
     sun((0.62, 0.35, -0.95), 3.1)
@@ -347,7 +415,7 @@ def sprite(name, w, h, ax, ay, build, res=2, sway=False):
     fwd = Vector((0, math.cos(e), -math.sin(e))); up = Vector((0, math.sin(e), math.cos(e)))
     target = Vector((1, 0, 0)) * (w / 2 - ax) * U + up * (ay - h / 2) * U
     camera(target - fwd * 30, (math.radians(60), 0, 0), w * U)
-    bpy.ops.mesh.primitive_plane_add(size=30); floor = bpy.context.object; floor.is_shadow_catcher = True
+    if floor: bpy.ops.mesh.primitive_plane_add(size=30); floor = bpy.context.object; floor.is_shadow_catcher = True
     sc.render.resolution_x, sc.render.resolution_y = w * res, h * res
     if not sway:
         shoot(sc, name, w, h, ax, ay, res); return
@@ -459,6 +527,8 @@ for i, kind in enumerate(['round', 'gothic', 'cross', 'broken', 'shoulder', 'rou
     JOBS[f'grave{i}'] = lambda i=i, kind=kind: sprite(f'grave{i}', 160, 150, 70, 112, lambda r: grave(r, kind))
 for i, (L, th) in enumerate([(1.1, 0.022), (0.8, 0.016), (1.4, 0.03), (0.9, 0.02)]):
     JOBS[f'stick{i}'] = lambda i=i, L=L, th=th: sprite(f'stick{i}', 200, 130, 100, 65, lambda r: branch(r, L, th, bark_mat(), rot=r.uniform(-0.8, 0.8)))
+
+JOBS['pit'] = lambda: sprite('pit', 310, 190, 155, 95, pit, floor=False)
 
 for name, job in JOBS.items():
     if not ONLY or name in ONLY:
