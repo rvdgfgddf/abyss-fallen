@@ -82,6 +82,11 @@
     box.style.display = show ? '' : 'none';
     b.textContent = show ? 'FPS：開' : 'FPS：關';
   });
+  button('傷害數字：關', b => {
+    DEV.damageText = !DEV.damageText;
+    b.textContent = DEV.damageText ? '傷害數字：開' : '傷害數字：關';
+    b.classList.toggle('on', DEV.damageText);
+  });
   const layerButtons = LAYERS.map(name => button(name + '：開', () => {
     if (!layersOff.delete(name)) layersOff.add(name);
     showLayers();
@@ -93,7 +98,6 @@
       layerButtons[i].classList.toggle('on', off);
     });
   }
-  button(() => '地板：' + (GROUND.tiles ? '新' : '舊') + '畫法', () => { GROUND.tiles = !GROUND.tiles; });
   button('全部打開', () => { layersOff.clear(); showLayers(); });
   if (window.devicePixelRatio > 1) {
     const names = { 3: '最高', 2: '高', 1.5: '中', 1: '低' }, top = window.devicePixelRatio > 2 ? 3 : 2;
@@ -118,11 +122,6 @@
       if (!SPEED_TEST.running) panel.style.visibility = '';
     });
   });
-  button(() => '畫面檢查：' + (screenCheck ? '開' : '關'), toggleScreenCheck);
-  button('畫質比較', () => { if (alive()) compareQuality(); });
-  button(() => '色調：' + tone + (tone === '原本' ? '' : '（iPhone 會糊）'), () => { const all = Object.keys(TONES); setTone(all[(all.indexOf(tone) + 1) % all.length]); });
-  button(() => '圖片：' + (SHARP.on ? '清晰版' : '一般'), () => { SHARP.on = !SHARP.on; });
-  button('換到舊版', () => { saveGame(); location.href = 'v18/?dev=1'; });
 
   // ---------- 天氣 ----------
   // 按了馬上變，而且維持到下次按（不會自己下雨或停雨）
@@ -146,14 +145,6 @@
     const names = Object.keys(BOOMS);
     sound.boom = names[(names.indexOf(sound.boom) + 1) % names.length];
     if (sound.ctx) loadSounds(sound.boom);
-  });
-
-  // ---------- 畫面 ----------
-  group('畫面');
-  button('傷害數字：關', b => {
-    DEV.damageText = !DEV.damageText;
-    b.textContent = DEV.damageText ? '傷害數字：開' : '傷害數字：關';
-    b.classList.toggle('on', DEV.damageText);
   });
 
   // ---------- 生死 ----------

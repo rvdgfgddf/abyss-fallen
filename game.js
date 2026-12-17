@@ -72,15 +72,6 @@ let W = 0, H = 0, DPR = 1;
 let maxDpr = 3; // 畫面最高的細緻度（3 = 跟 iPhone 的螢幕一樣細，草和石碑才不會糊）
 let SAFE = { l: 0, r: 0, b: 0 }; // 手機瀏海、底部橫條佔掉的寬度
 
-// 色調：只留在測試面板比較用。iPhone 用了 canvas 的 filter，整個畫面會變糊，所以平常不能開
-const TONES = {
-  '原本': '',
-  '濃': 'brightness(1.08) contrast(1.1) saturate(1.3)',
-  '更濃': 'brightness(1.14) contrast(1.18) saturate(1.6)',
-};
-let tone = '原本';
-function setTone(name) { tone = name; canvas.style.filter = TONES[name]; }
-
 // 用一個看不見的元素量出安全範圍
 const safeProbe = document.createElement('div');
 safeProbe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;'
@@ -119,8 +110,8 @@ function toScreen(x, y) {
 const MAP_SIZE = CONFIG.mapTiles * CONFIG.tile;
 // 場景（泥土地、草叢、墓碑）在 world.js 裡產生
 let world = null;         // 現在的地圖，每次 reset() 都會隨機產生一張新的
-const GROUND = { tiles: true, tile: null, edge: 4, hd: null }; // tiles：true = 一塊一塊貼上去（iPhone 快很多），false = 舊的重複花紋
-let groundPattern = null; // 舊畫法才用到
+// 地面一塊一塊貼上去（用重複花紋填滿，在 iPhone 上慢很多）
+const GROUND = { tile: null, edge: 4, hd: null };
 
 // 從 (ax, ay) 到 (bx, by) 的直線上，最先擋住的墓碑（沒有就回傳 null）
 // pad = 東西本身的半徑，火球約 6
@@ -804,9 +795,7 @@ function showAwayReport(awaySec, gained, capped, levelBefore) {
 // 開發者模式用另一個存檔，測試不會動到正式的角色
 const SAVE_KEY = DEV_MODE ? 'abyss-fallen-dev-save' : 'abyss-fallen-save';
 
-let saving = true; // 畫質比較時會借用遊戲畫面，那時候不能存檔
 function saveGame() {
-  if (!saving) return;
   if (replaying) return; // 回放中顯示的是過去的畫面，不能存（死亡時已經存好了）
   if (entering && !gameOver) return; // 離開的時間還沒補完就關掉：保留原本的存檔，下次再補
   const data = {
@@ -1014,7 +1003,7 @@ function loop(now) {
     else tick();
     if (intro) updateFall(clamp(real, 0, 0.4)); // 手機慢的時候，開場也不會拖長
     hideHud(entering || fallPaused());
-    if (!entering && !fallPaused()) { updateRain(dt); draw(); if (typeof drawScreenCheck === 'function') drawScreenCheck(); } // 畫面檢查在 speed.js（比遊戲晚載入）
+    if (!entering && !fallPaused()) { updateRain(dt); draw(); }
     if (intro) drawFall();
     else if (entering || fadeIn > 0) drawFade(clamp(real, 0, 0.2));
     updateDescendButton();
@@ -1846,15 +1835,6 @@ function drawPitGlow() {
 function drawGround(x0, y0, x1, y1, cam, zoom) {
   const { tex, scale } = world.ground;
   if (!tex) { ctx.fillStyle = '#4a3a2c'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); return; }
-  if (!GROUND.tiles) {
-    if (!groundPattern) {
-      groundPattern = ctx.createPattern(tex, 'repeat');
-      groundPattern.setTransform(new DOMMatrix().scale(scale));
-    }
-    ctx.fillStyle = groundPattern;
-    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-    return;
-  }
   // 拉近看的時候用清晰版：切成四塊，每塊是半張地面（sharp.js）
   const hd = SHARP.on && zoom * DPR > 2.2 ? GROUND.hd : null;
   const E = GROUND.edge, n = hd ? hd[0].width - E * 2 : tex.width, size = hd ? scale * tex.width / 2 / n : scale;

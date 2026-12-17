@@ -76,7 +76,7 @@ async function runSpeedTest(show) {
     while (reps < 32 && steady(await measureFrames(0.5)) < 30) reps *= 2;
     const cost = async () => steady((await measureFrames(SPEED_TEST.each)).slice(2)) / reps;
     let base = await cost();
-    lines.push(`地板：${GROUND.tiles ? '新' : '舊'}畫法，畫一張 ${base.toFixed(1)} 毫秒（每格畫 ${reps} 次）`, '', '關掉之後省多少毫秒：');
+    lines.push(`畫一張 ${base.toFixed(1)} 毫秒（每格畫 ${reps} 次）`, '', '關掉之後省多少毫秒：');
     const results = [];
     const compare = async (name, off) => { // 前後各量一次原本的，避免手機變熱影響結果
       const undo = off();
@@ -87,7 +87,6 @@ async function runSpeedTest(show) {
       base = after;
     };
     for (const name of LAYERS) await compare(name, () => { layersOff.add(name); return () => layersOff.delete(name); });
-    await compare('地板換成' + (GROUND.tiles ? '舊' : '新') + '畫法', () => { GROUND.tiles = !GROUND.tiles; return () => { GROUND.tiles = !GROUND.tiles; }; });
     if (DPR > 1) await compare('細緻度降到 1', () => { maxDpr = 1; resize(); return () => { maxDpr = wasMax; resize(); }; });
     await compare('加上下雨', () => { rain.amount = rain.wet = 1; return () => { rain.amount = rain.wet = 0; }; });
     const wet = results.pop()[1];
@@ -108,116 +107,4 @@ async function runSpeedTest(show) {
   }
   show(lines.join('\n') + '\n\n請截圖給我。點一下關閉', true);
   return lines;
-}
-
-// =====================================================
-//  畫質比較：每支手機都畫同一張地圖的同一塊石碑，放大來看，並列出顏色和清晰度的數字
-//  兩支手機的數字一樣，但看起來不同 → 是螢幕的顯色不同；數字不一樣 → 是瀏覽器畫得不同
-// =====================================================
-function compareQuality() {
-  saveGame();
-  const myZoom = viewZoom();
-  saving = false; tick = () => {}; updateRain = () => {}; // 畫面停住，也不存檔；關掉時整頁重新整理
-  sharpness.auto = false;
-  const realDraw = draw, random = Math.random, clock = performance.now;
-  draw = () => {};
-  Math.random = () => 0.5;
-  performance.now = () => 100000; // 草停在同一個姿勢
-  const dpr = DPR, lines = [], shots = [], cw = 120, ch = 84;
-  try {
-    reset();
-    world = buildWorld(MAP_SIZE, 828202760);
-    monsters = []; explored.fill(1); exploredDirty = true; shake = 0; backlog = 0;
-    Object.assign(rain, { amount: 0, wet: 0, flash: 0 });
-    userZoom = myZoom;
-    const mid = { x: MAP_SIZE / 2, y: MAP_SIZE / 2 };
-    const stone = world.graves.slice().sort((a, b) => dist(a, mid) - dist(b, mid))[0];
-    player.x = stone.x - 10; player.y = stone.y + 70;
-    for (const sharp of [false, true]) {
-      SHARP.on = sharp;
-      realDraw(); SHARP.still = 0; SHARP.budget = 1e6;
-      for (let i = 0; i < 4; i++) realDraw(); // 多畫幾次，等圖準備好
-      const s = toScreen(stone.x, stone.y), x = camT.ox + s.sx * camT.s - cw / 2, y = camT.oy + s.sy * camT.s - ch * 0.8;
-      const c = document.createElement('canvas');
-      c.width = cw * 3; c.height = ch * 3;
-      const g = c.getContext('2d');
-      g.drawImage(canvas, x * dpr, y * dpr, cw * dpr, ch * dpr, 0, 0, c.width, c.height);
-      const d = g.getImageData(0, 0, c.width, c.height).data, sum = [0, 0, 0];
-      let edge = 0;
-      for (let i = 0; i < d.length; i += 4) {
-        for (let j = 0; j < 3; j++) sum[j] += d[i + j];
-        if (i % (c.width * 4)) edge += Math.abs(d[i + 1] - d[i - 3]);
-      }
-      const n = d.length / 4;
-      lines.push(`${sharp ? '下：清晰版' : '上：一般'}　顏色 ${sum.map(v => (v / n).toFixed(1)).join(', ')}　清晰 ${(edge / n).toFixed(2)}`);
-      shots.push(c);
-    }
-  } finally {
-    Math.random = random; performance.now = clock;
-  }
-  const swatches = ['#6a7a3a', '#8a5a30', '#4a5468', '#c87830', '#a01010', '#1c3fb0'];
-  const wide = matchMedia('(color-gamut: p3)').matches;
-  const box = document.createElement('div');
-  box.id = 'quality';
-  box.style.cssText = 'position:fixed;inset:0;z-index:20;background:#000;color:#f0dcb0;overflow:auto;box-sizing:border-box;'
-    + 'padding:calc(6px + var(--safe-t)) calc(6px + var(--safe-r)) calc(6px + var(--safe-b)) calc(6px + var(--safe-l));font:13px/1.5 "PingFang TC","Microsoft JhengHei",sans-serif';
-  for (const c of shots) { c.style.cssText = 'position:static;display:block;width:100%;max-width:480px;margin-bottom:6px'; box.appendChild(c); }
-  const row = document.createElement('div');
-  row.style.cssText = 'display:flex;height:34px;max-width:480px';
-  for (const color of swatches) { const i = document.createElement('i'); i.style.cssText = `flex:1;background:${color}`; row.appendChild(i); }
-  box.appendChild(row);
-  const text = document.createElement('div');
-  text.style.whiteSpace = 'pre-wrap';
-  text.textContent = `${lines.join('\n')}\n你平常的縮放 ${myZoom.toFixed(2)}　細緻度 ${dpr}（手機 ${window.devicePixelRatio}）　廣色域 ${wide ? '有' : '沒有'}\n請截圖給我。點一下關閉`;
-  box.appendChild(text);
-  box.addEventListener('pointerdown', e => e.stopPropagation());
-  box.onclick = () => location.reload();
-  document.body.appendChild(box);
-  return lines;
-}
-
-// =====================================================
-//  畫面檢查：在遊戲畫面和一張新的畫布上，各畫一組 1 像素寬的黑白細條紋
-//  畫面真的有 3 倍細，條紋會一條一條分得清楚；被當成低解析度顯示，就會糊成一片灰
-// =====================================================
-let screenCheck = null;
-function stripes(g, x, y, w, h, step) {
-  g.fillStyle = '#fff'; g.fillRect(x, y, w, h);
-  g.fillStyle = '#000';
-  for (let i = 0; i < w; i += step * 2) g.fillRect(x + i, y, step, h);
-}
-function toggleScreenCheck() {
-  if (screenCheck) { screenCheck.box.remove(); screenCheck = null; return; }
-  const box = document.createElement('div');
-  box.style.cssText = 'position:fixed;left:0;right:0;top:calc(40% + 64px);z-index:20;pointer-events:none;color:#fff;'
-    + 'font:bold 13px/1.4 Arial,"PingFang TC",sans-serif;text-shadow:0 0 3px #000,0 0 3px #000;padding:0 8px';
-  const fresh = document.createElement('canvas');
-  box.appendChild(fresh);
-  const text = document.createElement('div');
-  box.appendChild(text);
-  document.body.appendChild(box);
-  screenCheck = { box, fresh, text };
-}
-// 每畫完一張遊戲畫面呼叫
-function drawScreenCheck() {
-  if (!screenCheck) return;
-  const dpr = window.devicePixelRatio || 1, w = Math.round(W * 0.9), r = canvas.getBoundingClientRect(), vv = window.visualViewport;
-  // 1. 遊戲畫面上（畫面 40% 高的地方）：左邊 1 像素、右邊 2 像素的條紋
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
-  const y = Math.round(H * 0.4 * DPR), h = Math.round(24 * DPR), half = Math.round(W * DPR / 2);
-  stripes(ctx, 0, y, half, h, 1);
-  stripes(ctx, half, y, half, h, 2);
-  // 2. 新的畫布：照手機的螢幕像素建立
-  const f = screenCheck.fresh;
-  if (f.width !== Math.round(w * dpr)) {
-    f.width = Math.round(w * dpr); f.height = Math.round(24 * dpr);
-    f.style.cssText = `position:static;display:block;width:${w}px;height:24px;margin:8px 0`;
-    const g = f.getContext('2d');
-    stripes(g, 0, 0, f.width / 2, f.height, 1);
-    stripes(g, f.width / 2, 0, f.width / 2, f.height, 2);
-  }
-  screenCheck.text.textContent = `上面那條是遊戲畫面，下面這條是新的畫布\n左半 1 像素、右半 2 像素的條紋，請截圖給我\n`
-    + `手機 ${dpr}　細緻度 ${DPR}　畫布 ${canvas.width}×${canvas.height}　顯示 ${r.width.toFixed(1)}×${r.height.toFixed(1)}\n`
-    + `視窗 ${innerWidth}×${innerHeight}　螢幕 ${screen.width}×${screen.height}　縮放 ${vv ? vv.scale.toFixed(3) : '-'}　寬 ${vv ? vv.width.toFixed(1) : '-'}`;
 }

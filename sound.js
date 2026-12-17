@@ -27,7 +27,7 @@ try { sound.on = localStorage.getItem(SOUND_KEY) !== 'off'; } catch (e) { /* 讀
 
 function loadSound(name) {
   if (sound.files[name]) return;
-  sound.files[name] = fetch('assets/sound/' + name + '.mp3?v=97')
+  sound.files[name] = fetch('assets/sound/' + name + '.mp3?v=103')
     .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
     .then(data => new Promise((ok, no) => sound.ctx.decodeAudioData(data, ok, no)))
     .then(b => { sound.buffers[name] = b; if (name === MUSIC.name) startMusic(); })
@@ -107,6 +107,8 @@ function unlockSound() {
   if (!sound.ctx) {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
+    // iPhone：遊戲聲音是背景音效。開靜音開關就不出聲，也不會把 Spotify 之類的音樂停掉，兩個一起播（iOS 17 以上）
+    try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) { /* 舊的 iPhone 沒有這個設定，本來就是這樣 */ }
     sound.ctx = new AC();
     // 好幾個爆炸疊在一起時自動壓低，才不會破音
     const limit = sound.ctx.createDynamicsCompressor();
@@ -118,9 +120,16 @@ function unlockSound() {
     loadSounds(sound.boom);
     loadSound(MUSIC.name);
   }
-  if (sound.ctx.state !== 'running') sound.ctx.resume().catch(() => {});
+  if (sound.ctx.state === 'running') return;
+  sound.ctx.resume().catch(() => {});
+  // iPhone 要在這一下點擊裡真的播出一點聲音，才算打開：播一段聽不到的
+  const quiet = sound.ctx.createBufferSource();
+  quiet.buffer = sound.ctx.createBuffer(1, 1, 22050);
+  quiet.connect(sound.ctx.destination);
+  quiet.start(0);
 }
-for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) window.addEventListener(type, unlockSound, true);
+// iPhone 只承認「手指放開」和「點擊」這兩種時機，按下去的瞬間不算
+for (const type of ['touchend', 'pointerup', 'click', 'keydown']) window.addEventListener(type, unlockSound, true);
 // 切到背景就安靜，回來再繼續
 document.addEventListener('visibilitychange', () => {
   if (!sound.ctx) return;
