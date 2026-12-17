@@ -175,3 +175,49 @@ function compareQuality() {
   document.body.appendChild(box);
   return lines;
 }
+
+// =====================================================
+//  畫面檢查：在遊戲畫面和一張新的畫布上，各畫一組 1 像素寬的黑白細條紋
+//  畫面真的有 3 倍細，條紋會一條一條分得清楚；被當成低解析度顯示，就會糊成一片灰
+// =====================================================
+let screenCheck = null;
+function stripes(g, x, y, w, h, step) {
+  g.fillStyle = '#fff'; g.fillRect(x, y, w, h);
+  g.fillStyle = '#000';
+  for (let i = 0; i < w; i += step * 2) g.fillRect(x + i, y, step, h);
+}
+function toggleScreenCheck() {
+  if (screenCheck) { screenCheck.box.remove(); screenCheck = null; return; }
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:0;right:0;top:calc(40% + 64px);z-index:20;pointer-events:none;color:#fff;'
+    + 'font:bold 13px/1.4 Arial,"PingFang TC",sans-serif;text-shadow:0 0 3px #000,0 0 3px #000;padding:0 8px';
+  const fresh = document.createElement('canvas');
+  box.appendChild(fresh);
+  const text = document.createElement('div');
+  box.appendChild(text);
+  document.body.appendChild(box);
+  screenCheck = { box, fresh, text };
+}
+// 每畫完一張遊戲畫面呼叫
+function drawScreenCheck() {
+  if (!screenCheck) return;
+  const dpr = window.devicePixelRatio || 1, w = Math.round(W * 0.9), r = canvas.getBoundingClientRect(), vv = window.visualViewport;
+  // 1. 遊戲畫面上（畫面 40% 高的地方）：左邊 1 像素、右邊 2 像素的條紋
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  const y = Math.round(H * 0.4 * DPR), h = Math.round(24 * DPR), half = Math.round(W * DPR / 2);
+  stripes(ctx, 0, y, half, h, 1);
+  stripes(ctx, half, y, half, h, 2);
+  // 2. 新的畫布：照手機的螢幕像素建立
+  const f = screenCheck.fresh;
+  if (f.width !== Math.round(w * dpr)) {
+    f.width = Math.round(w * dpr); f.height = Math.round(24 * dpr);
+    f.style.cssText = `position:static;display:block;width:${w}px;height:24px;margin:8px 0`;
+    const g = f.getContext('2d');
+    stripes(g, 0, 0, f.width / 2, f.height, 1);
+    stripes(g, f.width / 2, 0, f.width / 2, f.height, 2);
+  }
+  screenCheck.text.textContent = `上面那條是遊戲畫面，下面這條是新的畫布\n左半 1 像素、右半 2 像素的條紋，請截圖給我\n`
+    + `手機 ${dpr}　細緻度 ${DPR}　畫布 ${canvas.width}×${canvas.height}　顯示 ${r.width.toFixed(1)}×${r.height.toFixed(1)}\n`
+    + `視窗 ${innerWidth}×${innerHeight}　螢幕 ${screen.width}×${screen.height}　縮放 ${vv ? vv.scale.toFixed(3) : '-'}　寬 ${vv ? vv.width.toFixed(1) : '-'}`;
+}

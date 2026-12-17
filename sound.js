@@ -27,7 +27,7 @@ try { sound.on = localStorage.getItem(SOUND_KEY) !== 'off'; } catch (e) { /* 讀
 
 function loadSound(name) {
   if (sound.files[name]) return;
-  sound.files[name] = fetch('assets/sound/' + name + '.mp3?v=94')
+  sound.files[name] = fetch('assets/sound/' + name + '.mp3?v=97')
     .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
     .then(data => new Promise((ok, no) => sound.ctx.decodeAudioData(data, ok, no)))
     .then(b => { sound.buffers[name] = b; if (name === MUSIC.name) startMusic(); })

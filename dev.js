@@ -118,6 +118,7 @@
       if (!SPEED_TEST.running) panel.style.visibility = '';
     });
   });
+  button(() => '畫面檢查：' + (screenCheck ? '開' : '關'), toggleScreenCheck);
   button('畫質比較', () => { if (alive()) compareQuality(); });
   button(() => '色調：' + tone + (tone === '原本' ? '' : '（iPhone 會糊）'), () => { const all = Object.keys(TONES); setTone(all[(all.indexOf(tone) + 1) % all.length]); });
   button(() => '圖片：' + (SHARP.on ? '清晰版' : '一般'), () => { SHARP.on = !SHARP.on; });

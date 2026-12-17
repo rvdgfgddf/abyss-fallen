@@ -1014,7 +1014,7 @@ function loop(now) {
     else tick();
     if (intro) updateFall(clamp(real, 0, 0.4)); // 手機慢的時候，開場也不會拖長
     hideHud(entering || fallPaused());
-    if (!entering && !fallPaused()) { updateRain(dt); draw(); }
+    if (!entering && !fallPaused()) { updateRain(dt); draw(); if (typeof drawScreenCheck === 'function') drawScreenCheck(); } // 畫面檢查在 speed.js（比遊戲晚載入）
     if (intro) drawFall();
     else if (entering || fadeIn > 0) drawFade(clamp(real, 0, 0.2));
     updateDescendButton();
