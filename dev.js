@@ -96,8 +96,11 @@
   button(() => '地板：' + (GROUND.tiles ? '新' : '舊') + '畫法', () => { GROUND.tiles = !GROUND.tiles; });
   button('全部打開', () => { layersOff.clear(); showLayers(); });
   if (window.devicePixelRatio > 1) {
-    const names = { 2: '高', 1.5: '中', 1: '低' };
-    button(() => '細緻度：' + names[maxDpr], () => { maxDpr = { 2: 1.5, 1.5: 1, 1: 2 }[maxDpr]; resize(); });
+    const names = { 3: '最高', 2: '高', 1.5: '中', 1: '低' }, top = window.devicePixelRatio > 2 ? 3 : 2;
+    if (top === 2) maxDpr = 2;
+    const label = () => '細緻度：' + names[maxDpr];
+    const b = button(label, () => { sharpness.auto = false; maxDpr = { 3: 2, 2: 1.5, 1.5: 1, 1: top }[maxDpr]; resize(); });
+    setInterval(() => { b.textContent = label(); }, 1000); // 自動降低時，按鈕上的字也要跟著變
   }
   button('手機測速', () => {
     let box = document.getElementById('speed');

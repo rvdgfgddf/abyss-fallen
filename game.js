@@ -69,7 +69,7 @@ let ctx = canvas.getContext('2d'); // 畫水面倒影時會暫時換成另一張
 let mirrored = false;               // 正在畫倒影（倒影不用畫腳下的影子）
 const hud = document.getElementById('hud');
 let W = 0, H = 0, DPR = 1;
-let maxDpr = 2; // 畫面最高的細緻度（手機螢幕更細也只畫到 2 倍，比較省效能）
+let maxDpr = 3; // 畫面最高的細緻度（3 = 跟 iPhone 的螢幕一樣細，草和石碑才不會糊）
 let SAFE = { l: 0, r: 0, b: 0 }; // 手機瀏海、底部橫條佔掉的寬度
 
 // 用一個看不見的元素量出安全範圍
@@ -978,12 +978,23 @@ function hideHud(hide) {
   document.body.classList.toggle('falling', hide);
 }
 
+// 手機跑不動最高的細緻度，就自動降到 2 倍（連續 3 秒平均不到 50 張才降）
+const sharpness = { auto: true, sec: 0, frames: 0 };
+function watchSpeed(real) {
+  if (!sharpness.auto || DPR <= 2 || real > 0.5 || entering || intro) { sharpness.sec = sharpness.frames = 0; return; }
+  sharpness.sec += real; sharpness.frames++;
+  if (sharpness.sec < 3) return;
+  if (sharpness.frames / sharpness.sec < 50) { maxDpr = 2; resize(); }
+  sharpness.sec = sharpness.frames = 0;
+}
+
 // 在前景：每一幀跑遊戲、畫畫面
 let lastFrame = performance.now();
 function loop(now) {
   const real = (now - lastFrame) / 1000, dt = clamp(real, 0, 0.1);
   lastFrame = now;
   if (!document.hidden) {
+    watchSpeed(real);
     if (gameOver && !replaying) reportAbsence(); // 離開時死了：先說明，再播回放
     // 玩家回來了，而且補跑完了：有回放就先播
     if (!replaying && deathReplay && backlog < STEP && !awayReport) startReplay();

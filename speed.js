@@ -44,6 +44,8 @@ const steady = list => average(list.slice().sort((a, b) => a - b).slice(0, Math.
 async function runSpeedTest(show) {
   if (SPEED_TEST.running || document.hidden || replaying || gameOver || intro) { show('現在不能測：請等法師正常走動時再按'); return; }
   SPEED_TEST.running = true;
+  const wasAuto = sharpness.auto;
+  sharpness.auto = false; // 測速會故意多畫，不能當成手機變慢
   const realDraw = draw, realTick = tick, realRain = updateRain, wasMax = maxDpr, wasOff = [...layersOff];
   layersOff.clear(); // 測速時全部打開，從完整的畫面開始比
   const weather = { on: rain.on, left: rain.left, amount: rain.amount, wet: rain.wet };
@@ -56,7 +58,7 @@ async function runSpeedTest(show) {
     const play = await measureFrames(SPEED_TEST.play), slow = play.filter(g => g > 25).length;
     lines.push(`平常玩：每秒 ${(1000 / average(play)).toFixed(0)} 張，最慢一格 ${Math.max(...play).toFixed(0)} 毫秒，慢的 ${(slow / play.length * 100).toFixed(0)}%`);
     lines.push(`程式：畫面 ${(timer.draw / timer.n).toFixed(1)}，遊戲 ${(timer.tick / timer.n).toFixed(1)} 毫秒`);
-    lines.push(`螢幕 ${W}×${H}×${DPR}，怪 ${monsters.length}，雨 ${weather.amount.toFixed(1)}，骨頭圖 ${boneGround.live.length}`);
+    lines.push(`螢幕 ${W}×${H}×${DPR}（手機本身 ${window.devicePixelRatio}），怪 ${monsters.length}，雨 ${weather.amount.toFixed(1)}，骨頭圖 ${boneGround.live.length}`);
 
     // 2. 畫面停住。太快的手機每格多畫幾次，才量得出差別
     show('測速中，請不要碰畫面（2／2）…');
@@ -99,6 +101,7 @@ async function runSpeedTest(show) {
     Object.assign(rain, weather);
     lastTick = Date.now();
     maxDpr = wasMax;
+    sharpness.auto = wasAuto;
     resize();
     for (const name of wasOff) layersOff.add(name);
     SPEED_TEST.running = false;

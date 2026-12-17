@@ -87,7 +87,8 @@ function drawPuddles(cam, zoom, visible) {
 
 // 重算一個水窪的倒影和反光，存在 view 裡
 function updateReflection(p, c, hw, hh, zoom, visible, view) {
-  const k = zoom * DPR * WATER.detail;
+  const sharp = zoom * Math.min(DPR, 2); // 倒影本來就柔和，畫到 2 倍就夠了
+  const k = sharp * WATER.detail;
   const w = Math.ceil(hw * 2 * k), h = Math.ceil(hh * 2 * k);
   if (w < 4 || h < 4) return;
   if (mirrorCanvas.width < w || mirrorCanvas.height < h) {
@@ -169,7 +170,7 @@ function updateReflection(p, c, hw, hh, zoom, visible, view) {
   }
 
   // 3. 水波：一條一條左右錯開，再用清楚的解析度剪成積水的形狀
-  const full = zoom * DPR, fw = Math.ceil(hw * 2 * full), fh = Math.ceil(hh * 2 * full);
+  const full = sharp, fw = Math.ceil(hw * 2 * full), fh = Math.ceil(hh * 2 * full);
   view.w = fw; view.h = fh; view.full = full; view.lit = false;
   const open = cv => {
     if (cv.width < fw || cv.height < fh) { cv.width = Math.max(fw, cv.width); cv.height = Math.max(fh, cv.height); }
