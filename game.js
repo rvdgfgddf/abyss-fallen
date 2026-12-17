@@ -38,7 +38,7 @@ const CONFIG = {
   leashRange: 650,         // 追太遠（離自己地盤超過這個距離）就放棄，回去閒晃
 
   sleepRange: 900,         // 離法師比這更遠、沒在追人的怪先睡著，不用計算（遠大於視野，看不出來）
-  maxMonsters: 155,        // 地圖上最多同時有幾隻怪
+  maxMonsters: 105,        // 地圖上最多同時有幾隻怪（法師會走遍整張地圖，太多會來不及回血）
   packSizeMin: 2,          // 怪物一小群幾隻
   packSizeMax: 4,
   packSpread: 2,           // 每群怪彼此隔開的程度（越大越平均、越安全，1 = 完全隨機，很容易一次引來好幾群）
@@ -273,7 +273,7 @@ function reset() {
   texts = [];
   lights = [];       // 爆炸瞬間照亮地板的光
   scorches = [];     // 地上的焦痕
-  bones = [];        // 地上的骨頭堆（bones.js）
+  clearBones();      // 地上的骨頭（bones.js）
   shake = 0;         // 畫面震動強度
   respawnTimer = CONFIG.respawnInterval;
   kills = 0;
@@ -285,6 +285,7 @@ function reset() {
   // 地圖重新變成全黑，只看得到出生點四周
   explored.fill(0);
   explore(true);
+  VISIT.at = new Array(VISIT.n * VISIT.n).fill(-1);
   exploredDirty = true;
   // 一開始地圖上就散布著一群一群的怪（出生點附近留空）
   let guard = 0;
@@ -424,10 +425,11 @@ window.addEventListener('pointerdown', () => {
 });
 
 // ---------- 怪物：一小群一小群住在地圖各處 ----------
+const MAP_EDGE = 70; // 離地圖邊緣至少多遠
 // 在地圖上找一個空地（不在墓碑上、離法師至少 minDist）
 function findSpot(minDist) {
   for (let i = 0; i < 60; i++) {
-    const x = rand(120, MAP_SIZE - 120), y = rand(120, MAP_SIZE - 120);
+    const x = rand(MAP_EDGE, MAP_SIZE - MAP_EDGE), y = rand(MAP_EDGE, MAP_SIZE - MAP_EDGE);
     if (Math.hypot(x - player.x, y - player.y) < minDist) continue;
     if (Math.hypot(x - world.pit.x, y - world.pit.y) < world.pit.r + 50) continue;
     if (world.graveGrid.near(x, y, 60, g => Math.hypot(g.x - x, g.y - y) < g.r + 40)) continue;
@@ -436,17 +438,30 @@ function findSpot(minDist) {
   return null;
 }
 
-// 下一個要去探索的地方：還沒走過的裡面挑最近的；全部走過了就隨便挑一個
+// 記住地圖每一區上次去過的時間，法師才會走遍整張地圖，不會一直在中間打轉
+const VISIT = { cell: 240, reach: 280, n: Math.ceil(MAP_SIZE / 240), at: [] }; // at：上次去過的時間，沒去過是 -1
+function markVisited() {
+  const V = VISIT, lo = v => Math.max(0, Math.floor((v - V.reach) / V.cell)), hi = v => Math.min(V.n - 1, Math.floor((v + V.reach) / V.cell));
+  for (let j = lo(player.y); j <= hi(player.y); j++) {
+    for (let i = lo(player.x); i <= hi(player.x); i++) {
+      if (Math.hypot((i + 0.5) * V.cell - player.x, (j + 0.5) * V.cell - player.y) < V.reach) V.at[j * V.n + i] = time;
+    }
+  }
+}
+
+// 下一個要去探索的地方：還沒走過的裡面挑最近的；全部走過了，就挑很久沒去、又不會太遠的
 function findUnexplored(minDist) {
-  let first = null, best = null, bestD = Infinity;
-  for (let i = 0; i < 16; i++) {
+  let best = null, bestD = Infinity, old = null, oldScore = -1;
+  for (let i = 0; i < 40; i++) {
     const s = findSpot(minDist);
     if (!s) continue;
-    first = first || s;
     const d = dist(player, s);
     if (exploredValue(s.x, s.y) < 0.5 && d < bestD) { bestD = d; best = s; }
+    const at = VISIT.at[Math.floor(s.y / VISIT.cell) * VISIT.n + Math.floor(s.x / VISIT.cell)];
+    const score = (at < 0 ? time + 600 : time - at) / (d + 800);
+    if (score > oldScore) { oldScore = score; old = s; }
   }
-  return best || first;
+  return best || old;
 }
 
 function spawnMonsterAt(x, y, home, pack) {
@@ -548,7 +563,7 @@ function replayEvent(ev) {
   if (type === 'cast') castFx(x, y);
   else if (type === 'explode') explodeFx(x, y);
   else if (type === 'chips') emitStoneChips({ x, y });
-  else if (type === 'bones') dropBones(x, y, ev[3], ev[4]);
+  else if (type === 'bones') dropBones(x, y, ev[3], ev[4], ev[5]);
   else if (type === 'levelup') levelUpFx(x, y);
   else if (type === 'text') addText(x, y, ev[3], ev[4], ev[5], ev[6], ev[7]);
 }
@@ -1022,7 +1037,7 @@ function update(dt) {
     moveWithSteering(player, Math.cos(a), Math.sin(a), CONFIG.playerSpeed * dt, 12);
     player.facing = a;
     player.walking = true;
-    player.waypoint = null;
+    // 原本要去的地方留著，打完繼續走
   } else {
     // 什麼都沒看到：在地圖上探索，優先去還沒走過的地方
     player.waypointTimer -= dt;
@@ -1040,6 +1055,7 @@ function update(dt) {
   player.x = clamp(player.x, 10, MAP_SIZE - 10);
   player.y = clamp(player.y, 10, MAP_SIZE - 10);
   explore();
+  markVisited();
   lookForPit();
   player.hurtFlash = Math.max(0, player.hurtFlash - dt);
 
@@ -1385,7 +1401,7 @@ function drawGroundSprite(img, x, y, r, alpha) {
 // 光照的做法：先把整個場景畫好，再蓋上一張「光照圖」相乘。
 // 光照圖平常很暗（環境光），只有火球、法杖、爆炸附近是亮的。
 const LIGHT = {
-  ambient: 'rgb(98,102,124)', // 環境光（月光）：數字越小場景越暗，偏一點冷藍色
+  ambient: 'rgb(108,128,172)', // 環境光（月光）：數字越小場景越暗，偏冷藍色，火光才顯得暖
   scale: 0.5,               // 光照圖解析度（0.5 = 一半，比較省效能）
   fireball: 330,            // 火球照亮的範圍
   staff: 230,               // 法杖照亮的範圍
@@ -1395,8 +1411,8 @@ const lightCanvas = document.createElement('canvas');
 const lctx = lightCanvas.getContext('2d');
 // 光源的顏色：中心暖白，往外變橘再變暗
 const LIGHT_SPRITE = makeGlowSprite([
-  [0, 'rgba(255,220,170,1)'], [0.22, 'rgba(255,175,105,0.8)'],
-  [0.55, 'rgba(210,95,40,0.3)'], [1, 'rgba(0,0,0,0)'],
+  [0, 'rgba(255,184,120,1)'], [0.22, 'rgba(255,155,78,0.8)'],
+  [0.55, 'rgba(226,104,36,0.3)'], [1, 'rgba(0,0,0,0)'],
 ]);
 
 let camT = { s: 1, ox: 0, oy: 0 }; // 鏡頭：縮放與位移
@@ -1421,7 +1437,7 @@ function collectLights() {
   const flick = 0.9 + Math.random() * 0.1;
   out.push({ x: player.x, y: player.y, r: LIGHT.staff, a: (player.hp > 0 ? 0.65 : 0.45) * flick });
   if (pitFound || exploredValue(world.pit.x, world.pit.y) > 0) out.push({ x: world.pit.x, y: world.pit.y, r: 170, a: 0.5 * flick });
-  for (const f of fireballs) out.push({ x: f.x, y: f.y, r: LIGHT.fireball, a: 1.0 * flick });
+  for (const f of fireballs) out.push({ x: f.x, y: f.y, r: LIGHT.fireball, a: 0.62 * flick });
   for (const l of lights) {
     const k = l.life / l.max;
     out.push({ x: l.x, y: l.y, r: l.r * (0.7 + 0.3 * k), a: 1.4 * k });
@@ -1448,7 +1464,8 @@ function draw() {
   setWorld(ctx, DPR);
 
   // ===== 1. 場景本身 =====
-  drawMap(cam, zoom);
+  const lightList = collectLights();
+  drawMap(cam, zoom, lightList);
 
   // 地上的焦痕
   for (const s of scorches) {
@@ -1462,7 +1479,8 @@ function draw() {
   drawPuddles(cam, zoom, visible); // 積水和水裡的倒影（water.js）
   drawSplashes();                  // 雨滴打在地上的水花
 
-  for (const b of bones) if (b.age > 1) drawBones(b); // 已經躺平的骨頭在所有人腳下
+  drawBoneGround();  // 已經變成地面的骨頭（bones.js）
+  for (const b of bones) if (b.age > 1) drawBones(b); // 剛躺平的骨頭在所有人腳下
 
   // 角色、怪物、草叢、墓碑依照前後順序畫（越下面越晚畫）
   const halfW = W / 2 / zoom + 140, halfH = H / 2 / zoom + 160;
@@ -1508,7 +1526,6 @@ function draw() {
   lctx.fillRect(0, 0, lw, lh);
   setWorld(lctx, LIGHT.scale);
   lctx.globalCompositeOperation = 'lighter';
-  const lightList = collectLights();
   for (const l of lightList) {
     const s = toScreen(l.x, l.y);
     // 太亮的光畫兩次，讓中心更飽和
@@ -1640,7 +1657,7 @@ function draw() {
 // ---------- 畫迷霧 ----------
 const FOG = {
   scale: 0.25,                    // 迷霧圖的解析度（霧本來就模糊，用低解析度省效能）
-  haze: 'rgba(17,20,27,0.66)',    // 走過的地方蓋上的薄霧
+  haze: 'rgba(14,20,33,0.52)',    // 走過的地方蓋上的薄霧
   mist: 0.1,                      // 薄霧裡飄動的霧氣有多明顯
 };
 const fogCanvas = document.createElement('canvas');   // 整個畫面的迷霧
@@ -1756,7 +1773,7 @@ function drawPitGlow() {
   ctx.globalAlpha = 1;
 }
 
-function drawMap(cam, zoom) {
+function drawMap(cam, zoom, lightList) {
   // 地面用「世界座標」畫，再整個斜 45 度投影到畫面上
   ctx.save();
   ctx.transform(1, 0.5, -1, 0.5, 0, 0);
@@ -1786,6 +1803,7 @@ function drawMap(cam, zoom) {
     const s = toScreen(p.x, p.y);
     if (Math.abs(s.sx - cam.sx) < W / 2 / zoom + 120 && Math.abs(s.sy - cam.sy) < H / 2 / zoom + 80) drawProp(p, s);
   }
+  drawCastShadows(cam, zoom, lightList); // 月光的長影子（shadow.js）
   // 墜落點
   const pit = world.pit, ps = toScreen(pit.x, pit.y);
   if (pitOnScreen(cam, zoom)) drawProp(pit, ps);
@@ -1853,7 +1871,7 @@ function layerBlast(p, l) {
 const STILL_SCALE = 0.75;
 function stillPlant(sp) {
   if (sp.still) return sp.still;
-  const all = sp.shadow ? [sp.shadow, ...sp.layers] : sp.layers;
+  const all = sp.layers;
   const x = Math.min(...all.map(l => -l.ax)), y = Math.min(...all.map(l => -l.ay));
   const w = Math.max(...all.map(l => l.w - l.ax)) - x, h = Math.max(...all.map(l => l.h - l.ay)) - y;
   const c = document.createElement('canvas');
@@ -1880,8 +1898,6 @@ function drawPlant(p, s, t) {
   ctx.save();
   ctx.translate(s.sx, s.sy);
   ctx.scale(k, k);
-  const sh = sp.shadow;
-  if (sh) ctx.drawImage(sh.c, -sh.ax, -sh.ay, sh.w, sh.h);
   for (let i = 0; i < sp.layers.length; i++) {
     const l = sp.layers[i];
     const blast = hit ? layerBlast(p, l) : NO_BLAST;
@@ -1927,11 +1943,11 @@ function drawProp(p, s, visible) {
   ctx.drawImage(sp.c, s.sx - sp.ax * k, s.sy - sp.ay * k, sp.w * k, sp.h * k);
 }
 
+// 腳底下的暗影（長影子在 shadow.js）
 function drawShadow(x, y, r) {
   if (mirrored) return;
   const s = toScreen(x, y);
-  ctx.fillStyle = 'rgba(0,0,0,0.5)';
-  ctx.beginPath(); ctx.ellipse(s.sx, s.sy, r, r / 2, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.drawImage(SPRITE.scorch, s.sx - r, s.sy - r / 2, r * 2, r);
 }
 
 function drawPlayer() {

@@ -55,13 +55,12 @@ function faceToDir(a) {
   return ((Math.round(1 - a / (Math.PI / 4)) % 8) + 8) % 8;
 }
 
-const skeletonArt = { body: [], shadow: [], ready: false };
+const skeletonArt = { body: [], ready: false };
 (function loadSkeleton() {
-  let left = 16;
+  let left = 8;
   const done = () => { if (--left === 0) { skeletonArt.ready = true; loadBones(); } };
   for (let d = 0; d < 8; d++) {
     loadArt('skeleton' + d, c => { skeletonArt.body[d] = c; done(); }, () => {}, 'monster', SKELETON.artVersion);
-    loadArt('skeleton' + d + 's', c => { skeletonArt.shadow[d] = c; done(); }, () => {}, 'monster', SKELETON.artVersion);
   }
 })();
 
@@ -86,9 +85,8 @@ function drawSkeleton(m) {
   const s = toScreen(m.x, m.y), box = SKELETON_ART.body[m.dir], q = SKELETON_ART.scale;
   ctx.globalAlpha = sightAlpha(m); // 走進視野時慢慢浮現
   if (!mirrored) {
-    // 身體正下方壓一塊暗影，再畫照著姿勢的影子，看起來才踩在地上
+    // 身體正下方壓一塊暗影，看起來才踩在地上（長影子在 shadow.js）
     ctx.drawImage(SPRITE.scorch, s.sx - 21, s.sy - 10, 42, 21);
-    drawSkeletonCell(ctx, skeletonArt.shadow[m.dir], SKELETON_ART.shadow[m.dir], 1, m.frame, s.sx, s.sy);
     drawFootDust(m);
   }
   if (m.flash > 0) {

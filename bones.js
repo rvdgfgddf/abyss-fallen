@@ -1,33 +1,56 @@
 // ============================================================
-//  骷髏被打敗：骨架散開，骨頭在地上躺一陣子再慢慢消失
+//  骷髏被打敗：骨架散開，停下來的骨頭變成地面的一部分，永久留著
 //  圖是先用物理模擬算好的：3 種散法、8 個方向，每秒 30 格
 //  前段骨頭都在動，每格存整張；後段只有幾根在滾（最後只剩頭骨），只存有變化的地方
 // ============================================================
 const BONES = {
   artVersion: '?v=4', // 圖有重算就加一
-  stay: 10,    // 骨頭在地上躺幾秒
-  fade: 3,     // 最後幾秒慢慢變淡
-  max: 24,     // 地上最多同時有幾堆，太多就先收掉最舊的
+  settle: 9.2, // 散開後幾秒跟地面合併（比陣亡回放的 8 秒長，回放才不會先看到還沒死的骨頭）
+  tile: 256,   // 地面切成多大一塊
+  sharp: 1.5,  // 小塊最低的清晰度（螢幕更細就跟著螢幕，最高 2，跟原圖一樣清楚）
+  build: 3,    // 每格畫面最多重畫幾塊，避免頓一下
+  // 骨頭隨時間變舊（遊戲時間）：[幾分鐘, 骨頭的顏色, 劍的顏色, 青苔多少]。只變舊，不會消失
+  ages: [
+    [1, [255, 255, 255], [255, 255, 255], 0],      // 剛死：偏白
+    [20, [216, 203, 184], [205, 160, 125], 0],     // 沾泥，劍開始生鏽
+    [90, [194, 186, 173], [182, 126, 92], 0.08],   // 灰褐色，劍整支生鏽
+    [300, [170, 167, 157], [164, 108, 78], 0.55],  // 長青苔，之後固定
+  ],
+  ageSteps: 9,   // 整個過程分成幾種顏色，越多越滑順（要是「階段數 - 1」的倍數）
+  ageVary: 2,    // 每堆變舊的快慢不同：最快 2 倍、最慢一半，同一區才會新舊混雜
+  repaint: 15,   // 同一塊地最快幾秒換一次顏色
   landed: 0.45, // 散開後幾秒整個人垮到地上（揚起灰塵）
 };
 // 散法：0 = 失去力量往下垮，1 = 被炸飛
 // （炸飛有兩種：胸口被炸開、整個上半身炸散，輪流分配在 8 個方向，圖檔才不會太大）
 
-let bones = []; // 地上的骨頭堆 { x, y, dir, kind, age }
+let bones = []; // 還在散開、剛停下來的骨頭堆 { x, y, dir, kind, flip, age, speed }
 
 // 怪物死掉：火球從正面炸來就往後噴飛，從背後或側面來就垮下去
 function breakMonster(m) {
-  let kind = 0;
-  if (m.hitFrom !== undefined && Math.abs(angleGap(m.hitFrom, m.face)) < 1.2) {
-    kind = Math.random() < 0.25 ? 0 : 1;
+  const front = m.hitFrom !== undefined && Math.abs(angleGap(m.hitFrom, m.face)) < 1.2;
+  // 每個方向有 4 種樣子：2 種散法，各自再左右翻面（拿對面方向的圖翻過來，面向才會對）
+  const looks = [];
+  for (const kind of [0, 1]) {
+    for (const flip of [0, 1]) {
+      const dir = flip ? (8 - m.dir) % 8 : m.dir;
+      // 附近剛死的用過的樣子就盡量避開，一群同時倒下才不會一模一樣
+      const used = bones.filter(b => b.dir === dir && b.kind === kind && b.flip === flip && Math.hypot(b.x - m.x, b.y - m.y) < 600).length;
+      looks.push({ dir, kind, flip, w: (kind ? (front ? 3 : 0) : 1) / Math.pow(1000, used) });
+    }
   }
-  dropBones(m.x, m.y, m.dir, kind);
+  let pick = Math.random() * looks.reduce((sum, l) => sum + l.w, 0), look = looks[0];
+  for (const l of looks) {
+    if (l.w > 0) look = l;
+    pick -= l.w;
+    if (pick <= 0 && l.w > 0) break;
+  }
+  dropBones(m.x, m.y, look.dir, look.kind, look.flip);
 }
 
-function dropBones(x, y, dir, kind) {
-  recordEvent(['bones', x, y, dir, kind]);
-  bones.push({ x, y, dir, kind, age: 0 });
-  if (bones.length > BONES.max) bones.shift();
+function dropBones(x, y, dir, kind, flip) { // flip = 1：圖左右翻面
+  recordEvent(['bones', x, y, dir, kind, flip]);
+  bones.push({ x, y, dir, kind, flip, age: 0, speed: rand(0.88, 1.12) }); // 每隻散開的快慢差一點點
   // 碎骨屑往外彈，加一點骨粉
   for (let i = 0; i < 9; i++) {
     addParticle('bone', x, y, rand(12, 45), {
@@ -48,10 +71,15 @@ function emitDust(x, y, n, z) {
 function updateBones(dt) {
   for (const b of bones) {
     const before = b.age;
-    b.age += dt;
+    b.age += dt * b.speed;
     if (before < BONES.landed && b.age >= BONES.landed) emitDust(b.x, b.y, 5, 4);
   }
-  bones = bones.filter(b => b.age < BONES.stay + BONES.fade);
+  if (replaying || gameOver) return; // 回放只是重播，不能再多留一份在地上
+  bones = bones.filter(b => {
+    if (b.age < BONES.settle) return true;
+    layBones(b);
+    return false;
+  });
 }
 
 const bonesArt = [];
@@ -64,7 +92,10 @@ function drawBones(b) {
   if (!img) return;
   const art = BONES_ART.cells[b.dir][b.kind], s = toScreen(b.x, b.y);
   const n = Math.min(BONES_ART.frames - 1, Math.floor(b.age * 30 + 0.01));
-  ctx.globalAlpha = sightAlpha(b) * clamp((BONES.stay + BONES.fade - b.age) / BONES.fade, 0, 1);
+  // 剛散開時跟怪物一樣看視野，躺平後慢慢變成跟地面一樣（視野外由霧來遮）
+  if (b.flip) { ctx.save(); ctx.translate(s.sx * 2, 0); ctx.scale(-1, 1); }
+  const k = clamp((b.age - 1) / 2, 0, 1);
+  ctx.globalAlpha = k + (1 - k) * sightAlpha(b);
   if (n < BONES_ART.late) {
     // [圖上的位置 x, y, 寬, 高, 腳底的位置 x, y]
     const [x, y, w, h, ax, ay] = art.fall[n], q = BONES_ART.scale;
@@ -78,6 +109,7 @@ function drawBones(b) {
       ctx.drawImage(img, art.base[0], art.base[1], w, h, s.sx - ax, s.sy - ay, w / q, h / q);
     }
   }
+  if (b.flip) ctx.restore();
   ctx.globalAlpha = 1;
 }
 
@@ -95,6 +127,162 @@ function rollingBones(b, img, art, n) {
     if (x >= 0) g.drawImage(img, x, y, pw, ph, ox, oy, pw, ph);
   }
   return b.canvas;
+}
+
+// ===== 跟地面合併的骨頭 =====
+// 把地面切成小塊（用畫面上的座標 sx, sy 切），骨頭直接畫在小塊的圖上。
+// 每堆只記位置和散法；走遠就丟掉那塊圖，走回來再照記錄重畫，所以殺再多隻也不會變慢。
+const boneGround = { cells: new Map(), live: [], pool: [], q: 0, want: 0, wantAt: 0 };
+const BONE_EDGE = 2; // 每塊圖四周多畫一點點，拼起來才沒有接縫
+
+function clearBones() { // 換新地圖
+  bones = [];
+  for (const c of boneGround.live) dropBoneTile(c);
+  boneGround.live = [];
+  boneGround.cells.clear();
+}
+
+function layBones(b) {
+  const s = toScreen(b.x, b.y), q = BONES_ART.lateScale, T = BONES.tile;
+  const [w, h, ax, ay] = BONES_ART.cells[b.dir][b.kind].size;
+  const p = { x: b.flip ? s.sx + ax - w / q : s.sx - ax, y: s.sy - ay, dir: b.dir, kind: b.kind, flip: b.flip, t: time - b.age, slow: Math.pow(BONES.ageVary, rand(-1, 1)) }; // t = 死掉的時間
+  const i1 = Math.floor((p.x + w / q + BONE_EDGE) / T), j1 = Math.floor((p.y + h / q + BONE_EDGE) / T);
+  for (let j = Math.floor((p.y - BONE_EDGE) / T); j <= j1; j++) {
+    for (let i = Math.floor((p.x - BONE_EDGE) / T); i <= i1; i++) {
+      const key = i + ',' + j;
+      let c = boneGround.cells.get(key);
+      if (!c) { c = { i, j, list: [], done: 0, q: 0, img: null, at: 0, next: 0 }; boneGround.cells.set(key, c); }
+      c.list.push(p);
+    }
+  }
+}
+
+function dropBoneTile(c) {
+  if (boneGround.pool.length < 6) boneGround.pool.push(c.img); // 留幾張重複使用
+  else c.img.width = c.img.height = 0;                          // 其餘馬上還給記憶體
+  c.img = null;
+}
+
+// 骨頭現在是第幾種顏色（0 = 剛死，ageSteps = 最舊）
+const ageAt = []; // 第幾分鐘變成第幾種顏色
+for (let n = 0; n <= BONES.ageSteps; n++) {
+  const A = BONES.ages, f = n / BONES.ageSteps * (A.length - 1), i = Math.min(A.length - 2, Math.floor(f));
+  ageAt.push(A[i][0] + (A[i + 1][0] - A[i][0]) * (f - i));
+}
+function boneStep(p) {
+  const min = (time - p.t) / 60 / p.slow;
+  let n = BONES.ageSteps;
+  while (n > 0 && min < ageAt[n]) n--;
+  return n;
+}
+// 染成舊骨頭的圖，做好就重複使用。進遊戲後每格畫面先準備一張，玩的時候才不會頓
+const agedArt = {};
+let agedReady = 0, agedSource = null;
+function prepareAged() {
+  const steps = BONES.ageSteps;
+  if (agedReady >= 16 * steps) { agedSource = null; return; }
+  const n = Math.floor(agedReady / steps), dir = n >> 1;
+  if (!bonesArt[dir]) return; // 圖還沒載好
+  agedBones(dir, n & 1, agedReady % steps + 1);
+  agedReady++;
+}
+function agedBones(dir, kind, step) {
+  const key = dir + ',' + kind + ',' + step;
+  if (agedArt[key]) return agedArt[key];
+  const A = BONES.ages, at = step / BONES.ageSteps * (A.length - 1), i = Math.min(A.length - 2, Math.floor(at));
+  const f = at - i, mix = (a, b) => a + (b - a) * f;
+  const color = n => A[i][n].map((v, j) => mix(v, A[i + 1][n][j]) / 255);
+  const bone = color(1), steel = color(2), moss = mix(A[i][3], A[i + 1][3]), green = [0.56, 0.72, 0.56];
+  const art = BONES_ART.cells[dir][kind], w = art.size[0], h = art.size[1];
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = w; c.height = h;
+  if (!agedSource || agedSource.dir !== dir || agedSource.kind !== kind) { // 原圖只讀一次，每種顏色共用
+    g.drawImage(bonesArt[dir], art.base[0], art.base[1], w, h, 0, 0, w, h);
+    agedSource = { dir, kind, data: g.getImageData(0, 0, w, h).data };
+  }
+  const pic = new ImageData(new Uint8ClampedArray(agedSource.data), w, h), d = pic.data;
+  for (let n = 0; n < d.length; n += 4) {
+    if (!d[n + 3]) continue;
+    const x = n / 4 % w, y = Math.floor(n / 4 / w);
+    const metal = clamp(1.6 - (d[n] - d[n + 2]) / (d[n] + 1) / 0.08, 0, 1); // 骨頭偏黃，劍是灰的
+    // 青苔一塊一塊的，只長在骨頭上
+    const m = moss * (1 - metal) * clamp(Math.sin(x / 9 + dir * 2) + Math.sin(y / 7 + kind * 3) + Math.sin((x + y) / 13), 0, 1);
+    for (let j = 0; j < 3; j++) {
+      const k = bone[j] + (steel[j] - bone[j]) * metal;
+      d[n + j] *= k + (green[j] - k) * m;
+    }
+  }
+  g.putImageData(pic, 0, 0);
+  return agedArt[key] = c;
+}
+
+// 把還沒畫上去的骨頭畫到這一塊；restart = 整塊重畫
+function paintBoneTile(c, q, restart) {
+  if (restart) {
+    if (!c.img) { c.img = boneGround.pool.pop() || document.createElement('canvas'); boneGround.live.push(c); }
+    const px = Math.ceil((BONES.tile + BONE_EDGE * 2) * q);
+    if (c.img.width !== px || c.img.height !== px) c.img.width = c.img.height = px;
+    const g = c.img.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, px, px);
+    c.q = q; c.done = 0; c.at = time; c.next = Infinity;
+  }
+  const g = c.img.getContext('2d'), s = BONES_ART.lateScale;
+  g.setTransform(c.q, 0, 0, c.q, (BONE_EDGE - c.i * BONES.tile) * c.q, (BONE_EDGE - c.j * BONES.tile) * c.q);
+  for (; c.done < c.list.length; c.done++) {
+    const p = c.list[c.done], img = bonesArt[p.dir];
+    if (!img) return; // 圖還沒載好，下次再畫
+    const art = BONES_ART.cells[p.dir][p.kind], w = art.size[0], h = art.size[1];
+    const step = boneStep(p);
+    if (p.flip) { g.save(); g.translate(p.x * 2 + w / s, 0); g.scale(-1, 1); }
+    if (step) g.drawImage(agedBones(p.dir, p.kind, step), p.x, p.y, w / s, h / s);
+    else g.drawImage(img, art.base[0], art.base[1], w, h, p.x, p.y, w / s, h / s);
+    if (p.flip) g.restore();
+    // 這堆下次變色的時間，整塊取最早的
+    if (step < BONES.ageSteps) c.next = Math.min(c.next, p.t + 60 * p.slow * ageAt[step + 1]);
+  }
+}
+
+function drawBoneGround() {
+  const B = boneGround, T = BONES.tile;
+  prepareAged();
+  if (!B.cells.size) return;
+  const k = camT.s * DPR, ox = camT.ox * DPR, oy = camT.oy * DPR; // 世界 → 螢幕像素
+  // 兩指縮放時先把舊圖放大縮小，停下來才重畫成清楚的
+  const want = Math.min(2, Math.max(k, BONES.sharp)), now = performance.now();
+  if (want !== B.want) { B.want = want; B.wantAt = now; }
+  if (!B.q || now - B.wantAt > 300) B.q = want;
+
+  const i0 = Math.floor(-ox / k / T), i1 = Math.floor((canvas.width - ox) / k / T);
+  const j0 = Math.floor(-oy / k / T), j1 = Math.floor((canvas.height - oy) / k / T);
+  B.live = B.live.filter(c => {
+    if (c.i >= i0 && c.i <= i1 && c.j >= j0 && c.j <= j1) return true; // 離開畫面就丟掉
+    dropBoneTile(c);
+    return false;
+  });
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  let left = BONES.build;
+  for (let j = j0; j <= j1; j++) {
+    for (let i = i0; i <= i1; i++) {
+      const c = B.cells.get(i + ',' + j);
+      if (!c) continue;
+      const old = time >= c.next && time > c.at + BONES.repaint; // 有骨頭該變舊了
+      if (!c.img || c.q !== B.q || (old && left === BONES.build)) { // 變色每格最多一塊
+        if (left > 0) { left--; paintBoneTile(c, B.q, true); }
+      } else if (c.done < c.list.length) paintBoneTile(c, c.q, false);
+      if (!c.img) continue;
+      // 邊緣對齊螢幕像素，圖的取樣位置跟著微調，移動時才不會有接縫或抖動
+      const x0 = Math.round(ox + i * T * k), x1 = Math.round(ox + (i + 1) * T * k);
+      const y0 = Math.round(oy + j * T * k), y1 = Math.round(oy + (j + 1) * T * k);
+      const m = c.q / k, e = BONE_EDGE * c.q;
+      ctx.drawImage(c.img, (x0 - ox - i * T * k) * m + e, (y0 - oy - j * T * k) * m + e, (x1 - x0) * m, (y1 - y0) * m,
+        x0, y0, x1 - x0, y1 - y0);
+    }
+  }
+  ctx.restore();
 }
 
 // 以下由 tools/render_bones.py 產生，不要手動改
