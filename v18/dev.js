@@ -1,0 +1,203 @@
+// =====================================================
+//  開發者面板（只有網址加上 ?dev=1 才會出現）
+//  用來測試死亡、回放、升級、離開收益，不用真的等很久
+//  開發者模式用另一個存檔，不會動到正式的角色
+// =====================================================
+(function () {
+  if (!DEV_MODE) return;
+
+  const style = document.createElement('style');
+  style.textContent = `
+    #dev { position: fixed; top: calc(10px + var(--safe-t)); right: calc(10px + var(--safe-r)); z-index: 10; width: 210px;
+      font: 13px/1.4 "Microsoft JhengHei", "PingFang TC", sans-serif; color: #e8d2a0;
+      background: rgba(20,12,10,0.9); border: 1px solid #b0402a; box-shadow: 0 0 12px rgba(200,40,20,0.3); }
+    #dev .head { padding: 6px 10px; background: #5a1410; color: #ffd0b0; font-weight: bold; cursor: pointer; user-select: none; }
+    #dev .body { padding: 6px 8px 8px; max-height: 75vh; overflow-y: auto; }
+    #dev.closed .body { display: none; }
+    #dev .group { margin: 6px 0 2px; color: #a08a68; font-size: 12px; }
+    #dev button { margin: 2px 2px 0 0; padding: 4px 7px; font: inherit; color: #f0dcb0;
+      background: #2c1c14; border: 1px solid #6a4a2a; border-radius: 3px; cursor: pointer; }
+    #dev button:hover { background: #42281a; }
+    #dev button.on { background: #7a2418; border-color: #d0583a; color: #fff; }
+  `;
+  document.head.appendChild(style);
+
+  const panel = document.createElement('div');
+  panel.id = 'dev';
+  document.body.appendChild(panel);
+  // 點面板不要觸發遊戲的「點一下重來 / 跳過回放」
+  panel.addEventListener('pointerdown', e => e.stopPropagation());
+
+  const head = document.createElement('div');
+  head.className = 'head';
+  head.textContent = '▼ 開發模式（測試存檔）';
+  head.onclick = () => {
+    panel.classList.toggle('closed');
+    head.textContent = (panel.classList.contains('closed') ? '▶' : '▼') + ' 開發模式（測試存檔）';
+  };
+  panel.appendChild(head);
+
+  const body = document.createElement('div');
+  body.className = 'body';
+  panel.appendChild(body);
+
+  function group(title) {
+    const g = document.createElement('div');
+    g.className = 'group';
+    g.textContent = title;
+    body.appendChild(g);
+  }
+  function button(label, onClick) {
+    const b = document.createElement('button');
+    b.textContent = typeof label === 'function' ? label() : label;
+    b.onclick = () => {
+      onClick(b);
+      if (typeof label === 'function') b.textContent = label();
+    };
+    body.appendChild(b);
+    return b;
+  }
+  // 在幾個選項之間輪流切換的按鈕
+  function cycle(name, values, get, set) {
+    const b = button(() => `${name} ×${get()}`, () => {
+      set(values[(values.indexOf(get()) + 1) % values.length]);
+    });
+    const mark = () => b.classList.toggle('on', get() !== values[0]);
+    b.addEventListener('click', mark);
+    mark();
+  }
+  function alive() {
+    return !gameOver && !replaying;
+  }
+
+  // ---------- 天氣 ----------
+  // 按了馬上變，而且維持到下次按（不會自己下雨或停雨）
+  group('天氣');
+  button('天氣：自動', b => {
+    const on = !rain.on;
+    setRain(on);
+    rain.left = Infinity;
+    rain.amount = rain.wet = on ? 1 : 0;
+    b.textContent = on ? '天氣：下雨' : '天氣：晴天';
+    b.classList.toggle('on', on);
+  });
+
+  button('打一道閃電', () => strike(1));
+
+  // ---------- 聲音 ----------
+  // 輪流試聽 4 種爆炸聲，邊玩邊比較
+  group('聲音');
+  const BOOMS = { boom1: '短促有力', boom2: '火焰炸開', boom3: '碎石飛濺', boom4: '低沉轟隆' };
+  button(() => '爆炸聲：' + BOOMS[sound.boom], () => {
+    const names = Object.keys(BOOMS);
+    sound.boom = names[(names.indexOf(sound.boom) + 1) % names.length];
+    if (sound.ctx) loadSounds(sound.boom);
+  });
+
+  // ---------- 畫面 ----------
+  group('畫面');
+  button('傷害數字：關', b => {
+    DEV.damageText = !DEV.damageText;
+    b.textContent = DEV.damageText ? '傷害數字：開' : '傷害數字：關';
+    b.classList.toggle('on', DEV.damageText);
+  });
+
+  // ---------- 生死 ----------
+  group('生死');
+  button('立刻死亡', () => { if (alive()) onDeath(); });
+  button('陣亡回放', () => {
+    // 假裝法師是在你看不到的時候死的：死掉並播放最近 8 秒
+    if (!alive()) return;
+    onDeath();
+    recordFrame();
+    deathReplay = recFrames.slice();
+  });
+  // 扣血：跟被怪打到一樣，扣到 0 就會死（無敵時也照扣，方便測試）
+  const hurt = n => button('扣 ' + n + ' 血', () => {
+    if (!alive()) return;
+    player.hp -= n;
+    player.hurtFlash = 0.2;
+    addDamageText(player.x, player.y, '-' + n, '#ff5544');
+    if (player.hp <= 0) onDeath();
+  });
+  hurt(10);
+  hurt(50);
+  button('回滿血', () => {
+    if (!alive()) return;
+    player.hp = CONFIG.playerHp;
+    player.mana = CONFIG.playerMana;
+  });
+  button('無敵：關', b => {
+    DEV.god = !DEV.god;
+    b.textContent = DEV.god ? '無敵：開' : '無敵：關';
+    b.classList.toggle('on', DEV.god);
+  });
+
+  // ---------- 怪物 ----------
+  group('怪物');
+  cycle('怪物傷害', [1, 5, 20], () => DEV.damageMul, v => { DEV.damageMul = v; });
+  button('旁邊生一群', () => {
+    if (!alive()) return;
+    const a = Math.random() * Math.PI * 2;
+    const spot = { x: player.x + Math.cos(a) * 220, y: player.y + Math.sin(a) * 220 };
+    packId++;
+    for (let i = 0; i < 4; i++) spawnMonsterAt(spot.x + rand(-40, 40), spot.y + rand(-40, 40), spot, packId);
+  });
+  button('清光所有怪', () => { if (alive()) monsters = []; });
+
+  // ---------- 墜淵 ----------
+  group('墜淵');
+  button('走到墜落點旁', () => {
+    if (!alive() || player.jump) return;
+    player.x = world.pit.x + 160; player.y = world.pit.y + 60;
+    explore(true);
+  });
+  button('直接下一層', () => { if (alive() && !player.jump) descend(); });
+
+  button('走到水窪旁', () => {
+    if (!alive() || player.jump) return;
+    // 站在最近的水窪後面（先跳過腳邊這一個）
+    const p = world.puddles.filter(q => dist(q, player) > 130).sort((a, b) => dist(a, player) - dist(b, player))[0];
+    player.x = p.x - p.r * 0.8; player.y = p.y - p.r * 0.8;
+    explore(true);
+  });
+
+  // ---------- 等級 ----------
+  group('等級');
+  button('升一級', () => { if (alive()) gainXp(xpToNext(level) - xp); });
+  button('升十級', () => {
+    if (!alive()) return;
+    for (let i = 0; i < 10; i++) gainXp(xpToNext(level) - xp, i < 9);
+  });
+  button('設定等級…', () => {
+    if (!alive()) return;
+    const n = parseInt(prompt('設定等級（1 ~ ' + CONFIG.maxLevel + '）', level), 10);
+    if (!n) return;
+    level = clamp(n, 1, CONFIG.maxLevel);
+    xp = 0;
+    bestLevel = Math.max(bestLevel, level);
+  });
+
+  // ---------- 時間 ----------
+  group('時間');
+  cycle('遊戲速度', [1, 2, 5, 10], () => DEV.speed, v => { DEV.speed = v; });
+  // 模擬離開：把「上次更新的時間」往前推，下一次更新就會當成你離開了這麼久
+  const away = (label, sec) => button(label, () => { if (alive()) lastTick -= sec * 1000; });
+  away('離開 10 分', 600);
+  away('離開 1 小時', 3600);
+  away('離開 8 小時', 8 * 3600);
+
+  // ---------- 存檔 ----------
+  group('存檔');
+  button('清除測試存檔', () => {
+    if (!confirm('清除測試存檔，從 1 等重新開始？（正式存檔不受影響）')) return;
+    if (replaying) endReplay();
+    deathReplay = null;
+    level = 1; xp = 0; bestLevel = 1;
+    rateSeconds = 0; rateKills = 0;
+    depth = 1;
+    reset();
+    fadeIn = 1;
+    saveGame();
+  });
+})();

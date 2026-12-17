@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="墜淵者">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#0b0806">
+<title>舊版 墜淵者</title>
+<style>
+  /* 手機瀏海、圓角、底部橫條佔掉的寬度 */
+  :root {
+    --safe-t: env(safe-area-inset-top, 0px); --safe-r: env(safe-area-inset-right, 0px);
+    --safe-b: env(safe-area-inset-bottom, 0px); --safe-l: env(safe-area-inset-left, 0px);
+  }
+  html, body { margin: 0; height: 100%; background: #0b0806; overflow: hidden; touch-action: none; }
+  canvas { display: block; position: fixed; top: 0; left: 0; }
+  #hud {
+    position: fixed; top: calc(10px + var(--safe-t)); left: calc(12px + var(--safe-l)); color: #d9b36a;
+    font: 600 15px/1.5 "Microsoft JhengHei", "PingFang TC", sans-serif;
+    text-shadow: 0 0 6px #000; pointer-events: none;
+  }
+  /* 墜落開場全黑時，先藏起文字和按鈕 */
+  #hud, #equipOpen, #soundToggle { transition: opacity 0.8s; }
+  /* 聲音開關：在「裝備」按鈕下面 */
+  #soundToggle { position: fixed; top: calc(56px + var(--safe-t)); right: calc(12px + var(--safe-r)); z-index: 5; width: 40px; height: 36px; padding: 0;
+    display: flex; align-items: center; justify-content: center; color: #c2a36a; cursor: pointer; border: 2px solid; border-radius: 0;
+    background: linear-gradient(#3b3530, #1d1916); border-color: #6a5f52 #1a1613 #0c0a08 #4e463c; box-shadow: 0 0 0 1px #000, 0 2px 8px rgba(0,0,0,0.8); }
+  #soundToggle.off { color: #75695a; }
+  /* 前往下一層的按鈕：找到墜落點才出現 */
+  #descend { position: fixed; left: 50%; bottom: calc(112px + var(--safe-b)); transform: translate(-50%, 8px); z-index: 4;
+    padding: 9px 18px; font: bold 15px/1.35 "Songti TC", "STSong", "Noto Serif TC", "PMingLiU", serif; letter-spacing: 1px; white-space: nowrap;
+    color: #f0a860; text-shadow: 0 -1px 0 #000; cursor: pointer; border: 2px solid; border-radius: 0;
+    background: linear-gradient(#3a211a, #1a0e0b); border-color: #7a4630 #1a0c08 #0c0504 #5a3020;
+    box-shadow: 0 0 0 1px #000, 0 0 16px rgba(255,80,20,0.28); opacity: 0; pointer-events: none; transition: opacity 0.5s, transform 0.5s; }
+  @media (max-height: 450px) { #descend { bottom: calc(58px + var(--safe-b)); padding: 5px 16px; } } /* 手機橫向 */
+  #descend.show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+  #descend small { display: block; font-size: 12px; font-weight: normal; letter-spacing: 0; color: #a5805c; }
+  #descend b { margin-left: 8px; color: #e0573c; }
+  .falling #hud, .falling #equipOpen, .falling #soundToggle { opacity: 0; pointer-events: none; }
+  /* 離開回來時的結算提示 */
+  #toast {
+    position: fixed; top: 22%; left: 50%; transform: translate(-50%, -10px);
+    padding: 14px 26px; text-align: center; pointer-events: none;
+    width: max-content; max-width: 86vw; box-sizing: border-box;
+    font: 16px/1.6 "Microsoft JhengHei", "PingFang TC", serif; color: #d9b36a;
+    background: linear-gradient(rgba(30,20,14,0.92), rgba(14,10,8,0.92));
+    border: 1px solid #7a5a2e; box-shadow: 0 0 24px rgba(255,120,30,0.2);
+    opacity: 0; transition: opacity 0.6s, transform 0.6s;
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+  #toast b { color: #ffcf7a; font-size: 20px; }
+  #toast small { color: #a08a68; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud"></div>
+<div id="toast"></div>
+<script>
+// 從 LINE 打開時，自動改用手機的瀏覽器開啟（LINE 的功能，不會跳任何提示）
+if (/\bLine\//i.test(navigator.userAgent) && !new URLSearchParams(location.search).has('openExternalBrowser')) {
+  const u = new URL(location.href);
+  u.searchParams.set('openExternalBrowser', '1');
+  location.replace(u.toString());
+}
+</script>
+<!-- 每次更新程式就把 v 加 1，瀏覽器才不會新舊混用 -->
+<script src="world.js?v=61"></script>
+<script src="water.js?v=61"></script>
+<script src="rain.js?v=61"></script>
+<script src="sound.js?v=61"></script>
+<script src="skeleton.js?v=61"></script>
+<script src="bones.js?v=61"></script>
+<script src="game.js?v=61"></script>
+<script src="equipment.js?v=61"></script>
+<script src="fps.js?v=62"></script>
+<script src="dev.js?v=61"></script>
+</body>
+</html>

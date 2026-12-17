@@ -18,6 +18,9 @@
     #dev button { margin: 2px 2px 0 0; padding: 4px 7px; font: inherit; color: #f0dcb0;
       background: #2c1c14; border: 1px solid #6a4a2a; border-radius: 3px; cursor: pointer; }
     #dev button:hover { background: #42281a; }
+    #speed { position: fixed; z-index: 11; left: calc(10px + var(--safe-l)); top: calc(10px + var(--safe-t)); padding: 8px 12px;
+      font: 14px/1.5 "Microsoft JhengHei", "PingFang TC", sans-serif; color: #f0dcb0; background: rgba(20,12,10,0.95); border: 1px solid #b0402a; white-space: pre-wrap; }
+    #speed.full { right: calc(10px + var(--safe-r)); max-width: 420px; max-height: 88vh; overflow-y: auto; box-sizing: border-box; }
     #dev button.on { background: #7a2418; border-color: #d0583a; color: #fff; }
   `;
   document.head.appendChild(style);
@@ -36,6 +39,7 @@
     head.textContent = (panel.classList.contains('closed') ? '▶' : '▼') + ' 開發模式（測試存檔）';
   };
   panel.appendChild(head);
+  if (Math.min(W, H) < 600) head.onclick(); // 手機上先收起來，才不會擋住畫面
 
   const body = document.createElement('div');
   body.className = 'body';
@@ -69,6 +73,48 @@
   function alive() {
     return !gameOver && !replaying;
   }
+
+  // ---------- 順不順 ----------
+  // 一邊看左上角的 FPS，一邊把畫面一層一層關掉，找出哪一層讓手機變慢（重新整理就全部恢復）
+  group('順不順（點一下開、關）');
+  button('FPS：開', b => {
+    const box = document.getElementById('fps'), show = box.style.display === 'none';
+    box.style.display = show ? '' : 'none';
+    b.textContent = show ? 'FPS：開' : 'FPS：關';
+  });
+  const layerButtons = LAYERS.map(name => button(name + '：開', () => {
+    if (!layersOff.delete(name)) layersOff.add(name);
+    showLayers();
+  }));
+  function showLayers() {
+    LAYERS.forEach((name, i) => {
+      const off = layersOff.has(name);
+      layerButtons[i].textContent = name + (off ? '：關' : '：開');
+      layerButtons[i].classList.toggle('on', off);
+    });
+  }
+  button('全部打開', () => { layersOff.clear(); showLayers(); });
+  if (window.devicePixelRatio > 1) {
+    const names = { 2: '高', 1.5: '中', 1: '低' };
+    button(() => '細緻度：' + names[maxDpr], () => { maxDpr = { 2: 1.5, 1.5: 1, 1: 2 }[maxDpr]; resize(); });
+  }
+  button('手機測速', () => {
+    let box = document.getElementById('speed');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'speed';
+      document.body.appendChild(box);
+      box.addEventListener('pointerdown', e => e.stopPropagation());
+      box.onclick = () => { if (!SPEED_TEST.running) box.remove(); };
+    }
+    panel.style.visibility = 'hidden';
+    runSpeedTest((text, full) => {
+      box.className = full ? 'full' : '';
+      box.textContent = text;
+      if (!SPEED_TEST.running) panel.style.visibility = '';
+    });
+  });
+  button('換到舊版', () => { saveGame(); location.href = 'v18/?dev=1'; });
 
   // ---------- 天氣 ----------
   // 按了馬上變，而且維持到下次按（不會自己下雨或停雨）

@@ -69,6 +69,7 @@ let ctx = canvas.getContext('2d'); // 畫水面倒影時會暫時換成另一張
 let mirrored = false;               // 正在畫倒影（倒影不用畫腳下的影子）
 const hud = document.getElementById('hud');
 let W = 0, H = 0, DPR = 1;
+let maxDpr = 2; // 畫面最高的細緻度（手機螢幕更細也只畫到 2 倍，比較省效能）
 let SAFE = { l: 0, r: 0, b: 0 }; // 手機瀏海、底部橫條佔掉的寬度
 
 // 用一個看不見的元素量出安全範圍
@@ -78,7 +79,7 @@ safeProbe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;
 document.body.appendChild(safeProbe);
 
 function resize() {
-  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  DPR = Math.min(window.devicePixelRatio || 1, maxDpr);
   // 用實際看得到的範圍（iPhone 轉向時 innerWidth 有時會慢一步才更新）
   const vv = window.visualViewport;
   W = Math.round(vv ? vv.width : window.innerWidth);
@@ -1449,6 +1450,30 @@ function collectLights() {
   return out;
 }
 
+// 蓋上光照圖
+function drawLightMap(lightList) {
+  const lw = Math.ceil(W * LIGHT.scale), lh = Math.ceil(H * LIGHT.scale);
+  if (lightCanvas.width !== lw || lightCanvas.height !== lh) { lightCanvas.width = lw; lightCanvas.height = lh; }
+  lctx.setTransform(1, 0, 0, 1, 0, 0);
+  lctx.globalCompositeOperation = 'source-over';
+  lctx.globalAlpha = 1;
+  lctx.fillStyle = ambientNow(LIGHT.ambient); // 閃電時會變亮（rain.js）
+  lctx.fillRect(0, 0, lw, lh);
+  setWorld(lctx, LIGHT.scale);
+  lctx.globalCompositeOperation = 'lighter';
+  for (const l of lightList) {
+    const s = toScreen(l.x, l.y);
+    // 太亮的光畫兩次，讓中心更飽和
+    for (let a = l.a; a > 0; a -= 1) {
+      lctx.globalAlpha = Math.min(1, a);
+      lctx.drawImage(LIGHT_SPRITE, s.sx - l.r * 1.41, s.sy - l.r * 0.71, l.r * 2.82, l.r * 1.41);
+    }
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.drawImage(lightCanvas, 0, 0, canvas.width, canvas.height);
+}
+
 function draw() {
   // 鏡頭跟著法師，爆炸時輕微震動
   const cam = toScreen(player.x, player.y);
@@ -1517,26 +1542,7 @@ function draw() {
   drawRain(cam, zoom, false); // 雨絲也會被光照圖影響，所以火光照到的地方雨才明顯
 
   // ===== 2. 蓋上光照圖（暗的地方變暗，有光的地方保持原色） =====
-  const lw = Math.ceil(W * LIGHT.scale), lh = Math.ceil(H * LIGHT.scale);
-  if (lightCanvas.width !== lw || lightCanvas.height !== lh) { lightCanvas.width = lw; lightCanvas.height = lh; }
-  lctx.setTransform(1, 0, 0, 1, 0, 0);
-  lctx.globalCompositeOperation = 'source-over';
-  lctx.globalAlpha = 1;
-  lctx.fillStyle = ambientNow(LIGHT.ambient); // 閃電時會變亮（rain.js）
-  lctx.fillRect(0, 0, lw, lh);
-  setWorld(lctx, LIGHT.scale);
-  lctx.globalCompositeOperation = 'lighter';
-  for (const l of lightList) {
-    const s = toScreen(l.x, l.y);
-    // 太亮的光畫兩次，讓中心更飽和
-    for (let a = l.a; a > 0; a -= 1) {
-      lctx.globalAlpha = Math.min(1, a);
-      lctx.drawImage(LIGHT_SPRITE, s.sx - l.r * 1.41, s.sy - l.r * 0.71, l.r * 2.82, l.r * 1.41);
-    }
-  }
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalCompositeOperation = 'multiply';
-  ctx.drawImage(lightCanvas, 0, 0, canvas.width, canvas.height);
+  drawLightMap(lightList);
 
   // ===== 3. 光暈：讓光源附近有一層暖橘色的霧光 =====
   setWorld(ctx, DPR);
