@@ -110,7 +110,8 @@ function toScreen(x, y) {
 const MAP_SIZE = CONFIG.mapTiles * CONFIG.tile;
 // 場景（泥土地、草叢、墓碑）在 world.js 裡產生
 let world = null;         // 現在的地圖，每次 reset() 都會隨機產生一張新的
-let groundPattern = null; // 地面圖片載好之後才建立
+const GROUND = { tiles: true, tile: null, edge: 4 }; // tiles：true = 一塊一塊貼上去（iPhone 快很多），false = 舊的重複花紋
+let groundPattern = null; // 舊畫法才用到
 
 // 從 (ax, ay) 到 (bx, by) 的直線上，最先擋住的墓碑（沒有就回傳 null）
 // pad = 東西本身的半徑，火球約 6
@@ -1451,6 +1452,15 @@ function collectLights() {
   return out;
 }
 
+// 四周暗角
+function drawVignette() {
+  const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.7)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
 // 蓋上光照圖
 function drawLightMap(lightList) {
   const lw = Math.ceil(W * LIGHT.scale), lh = Math.ceil(H * LIGHT.scale);
@@ -1641,11 +1651,7 @@ function draw() {
 
   // 四周暗角
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
-  g.addColorStop(0, 'rgba(0,0,0,0)');
-  g.addColorStop(1, 'rgba(0,0,0,0.7)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
+  drawVignette();
 
   if (player.jump) { // 跳下去時畫面跟著變黑
     const k = clamp((player.jump / JUMP_TIME - 0.45) / 0.55, 0, 1);
@@ -1780,19 +1786,38 @@ function drawPitGlow() {
   ctx.globalAlpha = 1;
 }
 
-function drawMap(cam, zoom, lightList) {
-  // 地面用「世界座標」畫，再整個斜 45 度投影到畫面上
-  ctx.save();
-  ctx.transform(1, 0.5, -1, 0.5, 0, 0);
-  const R = (W / 2 + H) / zoom + 150; // 畫面看得到的範圍
-  const x0 = clamp(player.x - R, 0, MAP_SIZE), x1 = clamp(player.x + R, 0, MAP_SIZE);
-  const y0 = clamp(player.y - R, 0, MAP_SIZE), y1 = clamp(player.y + R, 0, MAP_SIZE);
-  if (!groundPattern && world.ground.tex) {
-    groundPattern = ctx.createPattern(world.ground.tex, 'repeat');
-    groundPattern.setTransform(new DOMMatrix().scale(world.ground.scale));
+// 地面：把同一張圖一塊一塊接起來。iPhone 的瀏覽器畫「重複花紋」非常慢，直接貼圖就很快
+function drawGround(x0, y0, x1, y1, cam, zoom) {
+  const { tex, scale } = world.ground;
+  if (!tex) { ctx.fillStyle = '#4a3a2c'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); return; }
+  if (!GROUND.tiles) {
+    if (!groundPattern) {
+      groundPattern = ctx.createPattern(tex, 'repeat');
+      groundPattern.setTransform(new DOMMatrix().scale(scale));
+    }
+    ctx.fillStyle = groundPattern;
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    return;
   }
-  ctx.fillStyle = groundPattern || '#4a3a2c';
-  ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+  const n = tex.width, E = GROUND.edge;
+  if (!GROUND.tile) { // 四周多接一點點隔壁的圖，塊跟塊重疊，才不會看到接縫
+    const c = GROUND.tile = document.createElement('canvas'), g = c.getContext('2d');
+    c.width = c.height = n + E * 2;
+    for (const dx of [-n, 0, n]) for (const dy of [-n, 0, n]) g.drawImage(tex, E + dx, E + dy);
+  }
+  const T = n * scale, e = E * scale; // 一塊在地圖上多大
+  for (let j = Math.floor(y0 / T); j * T < y1; j++) {
+    for (let i = Math.floor(x0 / T); i * T < x1; i++) {
+      const mid = toScreen((i + 0.5) * T, (j + 0.5) * T);
+      if (Math.abs(mid.sx - cam.sx) > W / 2 / zoom + T + 40 || Math.abs(mid.sy - cam.sy) > H / 2 / zoom + T / 2 + 40) continue;
+      // 只貼看得到的部分，也不超出地圖
+      const l = Math.max(x0, i * T - e), t = Math.max(y0, j * T - e), r = Math.min(x1, (i + 1) * T + e), b = Math.min(y1, (j + 1) * T + e);
+      ctx.drawImage(GROUND.tile, (l - i * T) / scale + E, (t - j * T) / scale + E, (r - l) / scale, (b - t) / scale, l, t, r - l, b - t);
+    }
+  }
+}
+
+function drawDecals(cam, zoom) {
   // 濕泥、青苔斑塊（讓重複的地面材質看不出來）
   for (const d of world.decals) {
     const ds = toScreen(d.x, d.y);
@@ -1804,6 +1829,17 @@ function drawMap(cam, zoom, lightList) {
     ctx.drawImage(d.img, -d.size / 2, -d.size / 2, d.size, d.size);
     ctx.restore();
   }
+}
+
+function drawMap(cam, zoom, lightList) {
+  // 地面用「世界座標」畫，再整個斜 45 度投影到畫面上
+  ctx.save();
+  ctx.transform(1, 0.5, -1, 0.5, 0, 0);
+  const R = (W / 2 + H) / zoom + 150; // 畫面看得到的範圍
+  const x0 = clamp(player.x - R, 0, MAP_SIZE), x1 = clamp(player.x + R, 0, MAP_SIZE);
+  const y0 = clamp(player.y - R, 0, MAP_SIZE), y1 = clamp(player.y + R, 0, MAP_SIZE);
+  drawGround(x0, y0, x1, y1, cam, zoom);
+  drawDecals(cam, zoom);
   ctx.restore();
   // 躺在地上的枯枝
   for (const p of world.sticks) {

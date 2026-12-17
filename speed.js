@@ -5,10 +5,13 @@
 const SPEED_TEST = { play: 5, each: 1.3, running: false };
 
 // 可以單獨關掉的畫面（面板上的開關和測速都用這份名單）
-const LAYERS = ['長影子', '光照', '迷霧', '水窪', '地上的骨頭', '落葉枯枝', '草、蕨類、墓碑', '怪物', '文字和血球'];
+const LAYERS = ['地板', '泥土青苔', '四周暗角', '長影子', '光照', '迷霧', '水窪', '地上的骨頭', '落葉枯枝', '草、蕨類、墓碑', '怪物', '文字和血球'];
 const layersOff = new Set(); // 現在關掉的
 if (DEV_MODE) {
   const guard = (name, f) => (...args) => { if (!layersOff.has(name)) f(...args); };
+  drawGround = guard('地板', drawGround);
+  drawDecals = guard('泥土青苔', drawDecals);
+  drawVignette = guard('四周暗角', drawVignette);
   drawCastShadows = guard('長影子', drawCastShadows);
   drawLightMap = guard('光照', drawLightMap);
   drawFog = guard('迷霧', drawFog);
@@ -71,7 +74,7 @@ async function runSpeedTest(show) {
     while (reps < 32 && steady(await measureFrames(0.5)) < 30) reps *= 2;
     const cost = async () => steady((await measureFrames(SPEED_TEST.each)).slice(2)) / reps;
     let base = await cost();
-    lines.push(`畫一張 ${base.toFixed(1)} 毫秒（每格畫 ${reps} 次）`, '', '關掉之後省多少毫秒：');
+    lines.push(`地板：${GROUND.tiles ? '新' : '舊'}畫法，畫一張 ${base.toFixed(1)} 毫秒（每格畫 ${reps} 次）`, '', '關掉之後省多少毫秒：');
     const results = [];
     const compare = async (name, off) => { // 前後各量一次原本的，避免手機變熱影響結果
       const undo = off();
@@ -82,6 +85,7 @@ async function runSpeedTest(show) {
       base = after;
     };
     for (const name of LAYERS) await compare(name, () => { layersOff.add(name); return () => layersOff.delete(name); });
+    await compare('地板換成' + (GROUND.tiles ? '舊' : '新') + '畫法', () => { GROUND.tiles = !GROUND.tiles; return () => { GROUND.tiles = !GROUND.tiles; }; });
     if (DPR > 1) await compare('細緻度降到 1', () => { maxDpr = 1; resize(); return () => { maxDpr = wasMax; resize(); }; });
     await compare('加上下雨', () => { rain.amount = rain.wet = 1; return () => { rain.amount = rain.wet = 0; }; });
     const wet = results.pop()[1];

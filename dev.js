@@ -93,6 +93,7 @@
       layerButtons[i].classList.toggle('on', off);
     });
   }
+  button(() => '地板：' + (GROUND.tiles ? '新' : '舊') + '畫法', () => { GROUND.tiles = !GROUND.tiles; });
   button('全部打開', () => { layersOff.clear(); showLayers(); });
   if (window.devicePixelRatio > 1) {
     const names = { 2: '高', 1.5: '中', 1: '低' };
