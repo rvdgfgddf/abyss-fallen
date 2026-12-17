@@ -25,9 +25,11 @@ const SOUND_KEY = 'abyss-fallen-sound';
 const sound = { on: true, ctx: null, out: null, files: {}, buffers: {}, last: {}, deck: [], lastBoom: '', music: null, rain: null, tired: 0, tiredAt: 0, boom: 'boom1' };
 try { sound.on = localStorage.getItem(SOUND_KEY) !== 'off'; } catch (e) { /* 讀不到就用預設：開 */ }
 
+// 聲音檔自己的版本號：換了聲音檔才加 1，手機才會重新下載（不跟著程式的版本走，免得每次更新都重載 2 MB）
+const SOUND_VERSION = '?s=1';
 function loadSound(name) {
   if (sound.files[name]) return;
-  sound.files[name] = fetch('assets/sound/' + name + '.mp3?v=108')
+  sound.files[name] = fetch('assets/sound/' + name + '.mp3' + SOUND_VERSION)
     .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
     .then(data => new Promise((ok, no) => sound.ctx.decodeAudioData(data, ok, no)))
     .then(b => { sound.buffers[name] = b; if (name === MUSIC.name) startMusic(); })

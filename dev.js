@@ -128,6 +128,10 @@
   // ---------- 天氣 ----------
   // 按了馬上變，而且維持到下次按（不會自己下雨或停雨）
   group('天氣');
+  // 地霧和月光：比較調整前後用（舊 = 原本的亮度、沒有地霧）
+  const MIST = [['淡', 0.3, 'rgb(84,98,134)'], ['濃', 0.45, 'rgb(84,98,134)'], ['關（舊的亮度）', 0, 'rgb(108,128,172)']];
+  let mistAt = 0;
+  button(() => '地霧：' + MIST[mistAt][0], () => { mistAt = (mistAt + 1) % MIST.length; FOG.viewMist = MIST[mistAt][1]; LIGHT.ambient = MIST[mistAt][2]; });
   button('天氣：自動', b => {
     const on = !rain.on;
     setRain(on);
@@ -191,6 +195,11 @@
     for (let i = 0; i < 4; i++) spawnMonsterAt(spot.x + rand(-40, 40), spot.y + rand(-40, 40), spot, packId);
   });
   button('清光所有怪', () => { if (alive()) monsters = []; });
+  // 在法師旁邊掉幾堆不同大小的金幣，看樣子用
+  button('旁邊掉金幣', () => {
+    if (!alive()) return;
+    for (const n of [4, 10, 30, 7, 18]) dropGold(player.x + rand(-90, 90), player.y + rand(-90, 90), n);
+  });
 
   // ---------- 墜淵 ----------
   group('墜淵');

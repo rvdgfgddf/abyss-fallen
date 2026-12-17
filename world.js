@@ -6,12 +6,15 @@
 
 const WORLD = {
   graves: 112,        // 墓碑數量
-  ferns: 1600,        // 適合長蕨類的地方有幾處
-  fernKeep: 0.32,     // 其中多少真的長出蕨類（墓園比較荒涼）
-  fernGap: 50,        // 蕨類之間的最小距離
-  grassTufts: 3620,   // 雜草數量
-  leafPiles: 1500,    // 落葉數量
-  sticks: 184,        // 枯枝數量
+  tombShare: 0.2,     // 其中多少是平躺的石板墓
+  graveClear: 40,     // 墓碑正前方多遠不長蕨類（越小，蕨類蓋住越多）
+  // 植物：每隔多少距離試著長一叢（越小越密）。路是空的，兩旁長成一整片
+  fernStep: 60,       // 蕨類
+  grassStep: 78,      // 雜草
+  bedStep: 118,       // 貼地的矮植物（落葉打底，上面是小蕨類和草）
+  leafStep: 150,      // 落葉
+  stickStep: 250,     // 枯枝
+  fernFromPath: 22,   // 路邊往外多遠才開始長蕨類
   pathWidth: 85,      // 泥土小徑的寬度（中心到路邊）
   puddles: 120,       // 水窪數量
   decals: 360,        // 地上的濕泥、青苔斑塊數量
@@ -405,56 +408,77 @@ function makeGrave(rng, res, kind) {
 // ---------- 算好的圖片：[寬, 高, 根部 x, 根部 y]，單位是遊戲像素 ----------
 // 名字最後是 s 的是月光下的影子，先畫在地上（shadow.js）
 // 蕨類和雜草拆成幾層：b l r c f = 後、左、右、中心、前的葉子、g = 草
-const MAP_ART_VERSION = '?v=4'; // 圖有重算就加一，瀏覽器才不會拿到舊圖
+const MAP_ART_VERSION = '?v=10'; // 圖有重算就加一，瀏覽器才不會拿到舊圖
 const MAP_ART = {
-  fern0b: [60, 65, 15, 63],
-  fern0c: [33, 35, 0, 34],
-  fern0f: [70, 22, 45, 9],
-  fern0l: [64, 54, 63, 52],
-  fern0r: [61, 31, 1, 28],
-  fern0s: [173, 65, 57, 31],
-  fern1b: [48, 52, 18, 50],
-  fern1c: [35, 41, 0, 39],
-  fern1f: [46, 47, 21, 22],
-  fern1l: [51, 36, 50, 29],
-  fern1r: [54, 27, 1, 25],
-  fern1s: [158, 54, 49, 23],
-  fern2b: [51, 46, 30, 45],
-  fern2c: [30, 59, 15, 58],
-  fern2f: [56, 32, 39, 12],
-  fern2l: [49, 35, 48, 34],
-  fern2r: [59, 38, 1, 37],
-  fern2s: [145, 56, 37, 23],
-  fern3b: [68, 50, 47, 49],
-  fern3c: [28, 18, 11, 17],
-  fern3f: [57, 32, 32, 13],
-  fern3l: [59, 40, 57, 38],
-  fern3r: [54, 48, 7, 39],
-  fern3s: [154, 56, 54, 26],
-  fern4b: [50, 44, 49, 43],
-  fern4c: [24, 48, 11, 47],
-  fern4f: [50, 24, 49, 16],
-  fern4l: [66, 20, 64, 19],
-  fern4r: [45, 42, 43, 41],
-  fern4s: [112, 52, 63, 28],
-  fern5b: [130, 52, 62, 58],
-  fern5c: [39, 36, 26, 9],
-  fern5f: [111, 42, 56, 8],
-  fern5l: [45, 38, 79, 25],
-  fern5r: [86, 59, -12, 40],
-  fern5s: [184, 67, 75, 26],
-  fern6b: [101, 53, 55, 58],
-  fern6c: [38, 31, 12, 36],
-  fern6f: [59, 62, 28, 22],
-  fern6l: [60, 73, 60, 52],
-  fern6r: [67, 65, -15, 40],
-  fern6s: [185, 69, 53, 27],
-  fern7b: [69, 45, 32, 44],
-  fern7c: [18, 48, 10, 47],
-  fern7f: [79, 42, 33, 18],
-  fern7l: [55, 34, 54, 23],
-  fern7r: [57, 20, 1, 19],
-  fern7s: [133, 56, 53, 27],
+  gold0: [13, 8, 7, 4],
+  gold1: [18, 9, 8, 5],
+  gold2: [25, 13, 11, 7],
+  bed0: [292, 142, 143, 74],
+  bed1: [295, 132, 139, 70],
+  bed2: [293, 142, 126, 74],
+  bed3: [321, 138, 151, 74],
+  bed4: [304, 142, 147, 75],
+  bed5: [291, 132, 130, 69],
+  fern0b: [70, 81, 26, 79],
+  fern0c: [53, 64, 0, 62],
+  fern0f: [67, 72, 31, 37],
+  fern0l: [74, 54, 73, 45],
+  fern0r: [78, 40, 1, 38],
+  fern0s: [242, 79, 72, 34],
+  fern1b: [89, 106, 22, 103],
+  fern1c: [39, 91, 39, 90],
+  fern1f: [103, 34, 67, 18],
+  fern1l: [94, 57, 93, 55],
+  fern1r: [90, 66, 1, 62],
+  fern1s: [278, 98, 84, 46],
+  fern2b: [98, 87, 67, 85],
+  fern2c: [60, 82, 10, 80],
+  fern2f: [84, 72, 47, 48],
+  fern2l: [87, 78, 85, 76],
+  fern2r: [73, 81, 2, 69],
+  fern2s: [278, 88, 82, 39],
+  fern3b: [119, 92, 55, 89],
+  fern3c: [31, 109, 18, 108],
+  fern3f: [136, 91, 57, 51],
+  fern3l: [94, 68, 93, 52],
+  fern3r: [98, 42, 1, 39],
+  fern3s: [270, 99, 92, 46],
+  fern4b: [74, 90, 35, 88],
+  fern4c: [45, 59, 0, 57],
+  fern4f: [71, 73, 42, 42],
+  fern4l: [81, 37, 80, 35],
+  fern4r: [80, 33, 1, 31],
+  fern4s: [245, 85, 71, 41],
+  fern5b: [61, 59, 36, 57],
+  fern5c: [36, 79, 18, 77],
+  fern5f: [68, 40, 47, 17],
+  fern5l: [59, 47, 58, 45],
+  fern5r: [72, 50, 2, 49],
+  fern5s: [183, 68, 44, 27],
+  fern6b: [58, 51, 56, 50],
+  fern6c: [28, 56, 13, 55],
+  fern6f: [58, 27, 56, 19],
+  fern6l: [75, 23, 73, 22],
+  fern6r: [51, 50, 49, 49],
+  fern6s: [131, 59, 72, 32],
+  fern7b: [88, 59, 42, 57],
+  fern7c: [18, 61, 18, 60],
+  fern7f: [91, 45, 50, 15],
+  fern7l: [61, 43, 60, 41],
+  fern7r: [66, 64, 1, 45],
+  fern7s: [190, 74, 60, 36],
+  fern8b: [55, 51, 53, 50],
+  fern8c: [55, 15, 54, 15],
+  fern8f: [53, 42, 35, 16],
+  fern8l: [72, 37, 70, 24],
+  fern8r: [52, 46, 50, 45],
+  fern8s: [126, 66, 70, 27],
+  fern9b: [69, 53, 48, 51],
+  fern9c: [30, 20, 12, 19],
+  fern9f: [59, 34, 33, 14],
+  fern9l: [61, 42, 59, 40],
+  fern9r: [56, 51, 7, 41],
+  fern9s: [161, 58, 56, 27],
   grass0g: [54, 42, 25, 35],
   grass0s: [83, 28, 17, 9],
   grass1g: [53, 43, 26, 33],
@@ -463,22 +487,30 @@ const MAP_ART = {
   grass2s: [83, 28, 16, 10],
   grass3g: [58, 37, 29, 26],
   grass3s: [72, 26, 22, 12],
-  grave0: [78, 98, 41, 78],
-  grave0s: [203, 45, 41, 17],
-  grave1: [78, 92, 39, 72],
-  grave1s: [182, 41, 34, 17],
-  grave2: [78, 95, 37, 74],
-  grave2s: [187, 41, 36, 17],
-  grave3: [82, 85, 40, 65],
-  grave3s: [154, 40, 41, 19],
-  grave4: [77, 98, 38, 77],
-  grave4s: [190, 46, 34, 18],
-  grave5: [77, 90, 41, 67],
-  grave5s: [182, 43, 41, 17],
-  grave6: [77, 79, 37, 56],
-  grave6s: [150, 43, 36, 16],
-  grave7: [78, 105, 41, 82],
-  grave7s: [216, 48, 41, 19],
+  tomb0: [146, 80, 73, 42],
+  tomb0s: [157, 76, 74, 38],
+  tomb1: [148, 73, 74, 36],
+  tomb1s: [147, 73, 72, 36],
+  tomb2: [147, 81, 74, 43],
+  tomb2s: [159, 74, 73, 37],
+  tomb3: [149, 75, 75, 37],
+  tomb3s: [149, 73, 68, 36],
+  grave0: [56, 74, 29, 60],
+  grave0s: [150, 38, 31, 16],
+  grave1: [56, 82, 30, 69],
+  grave1s: [172, 43, 32, 21],
+  grave2: [53, 87, 26, 73],
+  grave2s: [188, 45, 31, 20],
+  grave3: [64, 87, 31, 71],
+  grave3s: [177, 43, 33, 17],
+  grave4: [69, 91, 33, 76],
+  grave4s: [197, 47, 32, 22],
+  grave5: [61, 89, 33, 78],
+  grave5s: [183, 45, 37, 21],
+  grave6: [44, 81, 21, 70],
+  grave6s: [172, 41, 16, 9],
+  grave7: [59, 81, 30, 66],
+  grave7s: [177, 39, 28, 9],
   stick0: [105, 44, 54, 32],
   stick1: [86, 30, 38, 23],
   stick2: [164, 62, 67, 20],
@@ -596,11 +628,14 @@ function loadWorldArt() {
     img => { ground.tex = img; ground.scale = GROUND_ART_WORLD / img.width; },
     () => { ground.tex = makeGroundTexture(makeRng(1)); ground.scale = GROUND_TEX_WORLD / GROUND_TEX_PX; });
   const kinds = ['round', 'square', 'cross', 'broken', 'square', 'round', 'broken', 'round'];
-  const fernSprites = plantSprites('fern', 8, 'blrcf', r => makeFern(r, res));
+  const fernSprites = plantSprites('fern', 10, 'blrcf', r => makeFern(r, res)); // 0～4 深綠、5～8 鏽紅、9 枯灰
   const grassSprites = plantSprites('grass', 4, 'g', r => makeGrass(r, res));
   const graveSprites = artSprites('grave', 8, (r, i) => makeGrave(r, res, kinds[i]), true);
   const stickSprites = artSprites('stick', 4, () => ({})); // 沒載到枯枝就不畫
   const leafSprites = artSprites('leaf', 4, () => ({}));   // 落葉也一樣
+  const bedSprites = artSprites('bed', 6, () => ({}));     // 貼地的矮植物也一樣
+  const goldSprites = artSprites('gold', 3, () => ({}));   // 地上的金幣：少、一小堆、一大堆
+  const tombSprites = artSprites('tomb', 4, () => ({}), true); // 平躺的石板墓（0、3 長邊順著 x，1、2 順著 y）
 
   // 墜落點（圖片載不到時，用簡單的黑洞代替）
   const [w, h, ax, ay] = MAP_ART.pit;
@@ -626,8 +661,18 @@ function loadWorldArt() {
 
   const rng = makeRng(7);
   const mudBlob = makeBlob(rng, 'rgba(18,12,8,0.16)', 70);
-  const mossBlob = makeBlob(rng, 'rgba(16,20,10,0.2)', 60);
-  return { ground, fernSprites, grassSprites, graveSprites, stickSprites, leafSprites, pitSprite, puddleSprites, mudBlob, mossBlob };
+  return { ground, fernSprites, grassSprites, graveSprites, tombSprites, stickSprites, leafSprites, bedSprites, goldSprites, pitSprite, puddleSprites, mudBlob };
+}
+
+// 怪物倒下的地方：前面的蕨類被壓低（在 game.js 慢慢變矮），骨頭才看得清楚
+function lowerPlantsAt(x, y) {
+  if (!world) return;
+  world.propGrid.near(x, y, 160, p => {
+    if (p.type !== 'fern') return false;
+    const k = p.x + p.y - x - y, s = p.x - p.y - x + y; // k = 往畫面下方多遠，s = 左右
+    if (k > -20 && k < 110 && Math.abs(s) < 75) p.low = 0.34;
+    return false;
+  });
 }
 
 // ---------- 建立整個世界 ----------
@@ -635,17 +680,14 @@ function loadWorldArt() {
 function buildWorld(mapSize, seed) {
   const rng = makeRng(seed);
   worldArt = worldArt || loadWorldArt();
-  const { ground, fernSprites, grassSprites, graveSprites, stickSprites, leafSprites, pitSprite, puddleSprites, mudBlob, mossBlob } = worldArt;
+  const { ground, fernSprites, grassSprites, graveSprites, tombSprites, stickSprites, leafSprites, bedSprites, pitSprite, puddleSprites, mudBlob } = worldArt;
   const paths = makePaths(rng, mapSize);
-  const lushPhase = [rng() * 6.28, rng() * 6.28, rng() * 6.28]; // 哪裡茂密、哪裡是空地
 
   const cx = mapSize / 2, cy = mapSize / 2;
   const nearCenter = (x, y, r) => Math.hypot(x - cx, y - cy) < r;
   const pick = arr => arr[Math.floor(rng() * arr.length)];
-  // 大部分是枯萎的蕨類（2～7），少數還有一點灰綠（0、1）
-  const pickFern = () => { const k = rng(); return fernSprites[k < 0.14 ? 0 : k < 0.26 ? 1 : 2 + Math.floor(rng() * 6)]; };
   const props = [];
-  const graveGrid = makeGrid(mapSize, 160), fernGrid = makeGrid(mapSize, 100);
+  const graveGrid = makeGrid(mapSize, 160);
 
   // 墜落點：每張地圖只有一個，離出生點有一段距離，要探索才找得到
   const pit = { type: 'pit', x: cx, y: cy, r: WORLD.pitRadius, spr: pitSprite, scale: 1 };
@@ -663,7 +705,11 @@ function buildWorld(mapSize, seed) {
     if (nearCenter(x, y, WORLD.clearRadius + 40) || pathDistance(x, y, mapSize, paths) < WORLD.pathWidth + 10 || nearPit(x, y, 200)) continue;
     if (graveGrid.near(x, y, 130, gv => Math.hypot(gv.x - x, gv.y - y) < 130)) continue;
     const scale = 0.85 + rng() * 0.3;
-    const gv = { type: 'grave', x, y, spr: pick(graveSprites), scale, r: 15 * scale };
+    let gv = { type: 'grave', x, y, spr: pick(graveSprites), scale, r: 15 * scale };
+    if (rng() < WORLD.tombShare && pathDistance(x, y, mapSize, paths) > WORLD.pathWidth + 80) { // 平躺的石板墓：低低的，火球飛得過去，但是人走不過去（不放在路邊，免得堵住路）
+      const i = Math.floor(rng() * 4);
+      gv = { type: 'grave', x, y, spr: tombSprites[i], scale: 0.95 + rng() * 0.1, r: 12, slab: { along: i === 0 || i === 3 ? 'x' : 'y', len: 72, wid: 37 } };
+    }
     graves.push(gv);
     graveGrid.add(gv);
     props.push(gv);
@@ -694,37 +740,48 @@ function buildWorld(mapSize, seed) {
     puddleGrid.add(p);
   }
 
-  // 蕨類：長在小徑兩旁，一片一片的，彼此不要擠在一起
-  const decals = [];
-  const ferns = [];
-  tries = 0;
-  while (ferns.length < WORLD.ferns && tries++ < WORLD.ferns * 12) {
-    const x = rng() * mapSize, y = rng() * mapSize;
-    const d = pathDistance(x, y, mapSize, paths);
-    if (d < WORLD.pathWidth || nearCenter(x, y, WORLD.clearRadius) || nearPit(x, y, 135) || onPuddle(x, y, 22)) continue;
-    // 用緩慢起伏的數值決定哪裡茂密、哪裡是空地
-    const lush = Math.sin(x / 97 + lushPhase[0]) + Math.sin(y / 113 + lushPhase[1]) + Math.sin((x + y) / 151 + lushPhase[2]);
-    if (lush < 0 && rng() < 0.93) continue;
-    if (fernGrid.near(x, y, WORLD.fernGap, f => Math.hypot(f.x - x, f.y - y) < WORLD.fernGap)) continue;
-    // 墓碑正前方不要被蓋住
-    if (graveGrid.near(x, y, 100, gv => { const k = x + y - gv.x - gv.y, s = x - y - gv.x + gv.y; return k > -15 && k < 110 && Math.abs(s) < 70; })) continue;
-    const f = { type: 'fern', alpha: 1, x, y, spr: pickFern(), scale: 0.65 + rng() * 0.5 };
-    ferns.push(f);
-    fernGrid.add(f);
-    if (rng() < WORLD.fernKeep) props.push(f);
-    // 這些地方的泥土比較暗，像是長過植物
-    if (rng() < 0.4) decals.push({ img: mossBlob, x, y, size: 190 + rng() * 120, rot: rng() * 6.28, a: 0.9 });
-  }
-
-  // 墓碑旁邊沒人整理，多長一兩叢（在墓碑側後方，不會蓋住碑面）
+  // ---------- 植物：路是空的，兩旁又密又有層次 ----------
+  // 用另一組亂數，墓碑和水窪的位置才不會因為改了植物而跟著變
+  const lr = makeRng(seed + 5), decals = [], sticks = [];
+  const wave = (x, y, a, b, c) => Math.sin(x / a + c) + Math.sin(y / b + c * 2.3) + Math.sin((x + y) / (a + b) + c * 3.7); // 緩慢起伏
+  const edge = (x, y) => pathDistance(x, y, mapSize, paths) - WORLD.pathWidth - wave(x, y, 41, 53, 1) * 9; // 離路邊多遠（路邊彎彎曲曲）
+  // 地圖上每隔 step 試一次（位置再隨機偏一點）
+  const spots = (step, f) => {
+    for (let a = 0; a < mapSize; a += step) for (let b = 0; b < mapSize; b += step) {
+      const x = a + lr() * step, y = b + lr() * step;
+      if (x > 0 && y > 0 && x < mapSize && y < mapSize && !nearPit(x, y, 130)) f(x, y, edge(x, y));
+    }
+  };
+  // 墓碑正前方不要被蓋住
+  // 墓碑正前方留一小塊，看得到碑面；再往前就可以長蕨類，蓋住墓碑下半部。石板墓上面不長東西
+  const graveFront = (x, y) => graveGrid.near(x, y, 110, g => {
+    if (g.slab) { const a = g.slab.along === 'x', dx = Math.abs(x - g.x), dy = Math.abs(y - g.y); return (a ? dx : dy) < g.slab.len + 6 && (a ? dy : dx) < g.slab.wid + 6; }
+    const k = x + y - g.x - g.y, s = x - y - g.x + g.y; return k > -12 && k < WORLD.graveClear && Math.abs(s) < 36;
+  });
+  // 貼地的：矮植物（離路遠的地方）、落葉（路上比較少）、枯枝（路上反而多，被踩斷掉在路上）
+  spots(WORLD.bedStep, (x, y, e) => { if (e > 48 && !onPuddle(x, y, 70)) sticks.push({ type: 'stick', x, y, spr: bedSprites[Math.floor(lr() * 6)], scale: 0.78 + lr() * 0.3 }); });
+  spots(WORLD.leafStep, (x, y, e) => { if (!onPuddle(x, y, 35) && lr() < (e > 0 ? 0.5 : 0.16)) sticks.push({ type: 'stick', x, y, spr: leafSprites[Math.floor(lr() * 4)], scale: 0.5 + lr() * 0.4 }); });
+  spots(WORLD.stickStep, (x, y, e) => { if (!onPuddle(x, y, 25) && lr() < (e > 0 ? 0.4 : 0.75)) sticks.push({ type: 'stick', x, y, spr: stickSprites[Math.floor(lr() * 4)], scale: 0.7 + lr() * 0.5 }); });
+  // 蕨類：一片綠的、一片鏽紅的；離路越遠長得越大，也有幾塊空地
+  const pickFern = (x, y) => { const c = wave(x, y, 88, 74, 4) + (lr() - 0.5) * 1.6; return fernSprites[c > -0.15 ? Math.floor(lr() * 5) : lr() < 0.85 ? 5 + Math.floor(lr() * 4) : 9]; };
+  spots(WORLD.fernStep, (x, y, e) => {
+    if (e < WORLD.fernFromPath || nearCenter(x, y, WORLD.clearRadius) || onPuddle(x, y, 30) || graveFront(x, y)) return;
+    if (lr() > (wave(x, y, 170, 150, 2) > -1.1 ? 0.82 : 0.25)) return;
+    const far = Math.min(1, e / 110);
+    props.push({ type: 'fern', alpha: 1, x, y, spr: pickFern(x, y), scale: (0.55 + far * 0.3) * (0.8 + lr() * 0.45) });
+  });
+  // 雜草：路邊最多，路中間幾乎沒有
+  spots(WORLD.grassStep, (x, y, e) => {
+    if (onPuddle(x, y, 8) || graveFront(x, y) || nearCenter(x, y, 70) || lr() > (e > -18 && e < 45 ? 0.7 : e >= 45 ? 0.28 : 0.03)) return;
+    props.push({ type: 'grass', alpha: 1, x, y, spr: grassSprites[Math.floor(lr() * 4)], scale: 0.5 + lr() * 0.45 });
+  });
+  // 墓碑旁邊沒人整理，兩側和後面多長幾叢蕨類，前面偶爾一叢小的
   for (const g of graves) {
-    const n = rng(), count = n < 0.2 ? 0 : n < 0.68 ? 1 : 2;
-    let side = rng() < 0.5 ? 1 : -1;
-    for (let i = 0; i < count; i++, side = -side) {
-      const s = side * (34 + rng() * 22), k = -(4 + rng() * 26); // s = 畫面左右，k = 畫面前後
-      const x = g.x + (2 * k + s) / 2, y = g.y + (2 * k - s) / 2;
-      if (onPuddle(x, y, 10)) continue;
-      props.push({ type: 'fern', alpha: 1, x, y, spr: pickFern(), scale: 0.6 + rng() * 0.35 });
+    if (g.slab) continue;
+    for (let i = 0, n = 1 + Math.floor(lr() * 3); i < n; i++) {
+      const side = lr() < 0.5 ? -1 : 1, s = side * (30 + lr() * 26), k = -30 + lr() * 70; // s = 畫面左右，k = 畫面前後
+      const x = g.x + (k + s) / 2, y = g.y + (k - s) / 2;
+      if (!onPuddle(x, y, 20) && !nearCenter(x, y, WORLD.clearRadius)) props.push({ type: 'fern', alpha: 1, x, y, spr: pickFern(x, y), scale: 0.5 + lr() * 0.3 });
     }
   }
 
@@ -733,32 +790,10 @@ function buildWorld(mapSize, seed) {
     for (const [x, y] of [[t, 0], [t, mapSize], [0, t], [mapSize, t]]) {
       const inx = x === 0 ? 1 : x === mapSize ? -1 : 0;
       const iny = y === 0 ? 1 : y === mapSize ? -1 : 0;
-      const depth = rng() * 60 - 15;
-      props.push({
-        type: 'fern', alpha: 1,
-        x: x + inx * depth + (inx === 0 ? (rng() - 0.5) * 30 : 0),
-        y: y + iny * depth + (iny === 0 ? (rng() - 0.5) * 30 : 0),
-        spr: pickFern(), scale: 0.9 + rng() * 0.5,
-      });
+      const depth = lr() * 60 - 15;
+      const fx = x + inx * depth + (inx === 0 ? (lr() - 0.5) * 30 : 0), fy = y + iny * depth + (iny === 0 ? (lr() - 0.5) * 30 : 0);
+      props.push({ type: 'fern', alpha: 1, x: fx, y: fy, spr: pickFern(fx, fy), scale: 0.9 + lr() * 0.5 });
     }
-  }
-
-  // 雜草：路邊比較多，路中間很少
-  for (let i = 0; i < WORLD.grassTufts; i++) {
-    const x = rng() * mapSize, y = rng() * mapSize;
-    if (nearCenter(x, y, 70) || nearPit(x, y, 85) || onPuddle(x, y, 4) || (pathDistance(x, y, mapSize, paths) < WORLD.pathWidth * 0.75 && rng() < 0.85)) continue;
-    props.push({ type: 'grass', alpha: 1, x, y, spr: pick(grassSprites), scale: 0.6 + rng() * 0.5 });
-  }
-
-  // 落葉和枯枝：平躺在地上，所以當作地面的一部分，先畫
-  const sticks = [];
-  for (let i = 0; i < WORLD.leafPiles; i++) {
-    const x = rng() * mapSize, y = rng() * mapSize;
-    if (nearPit(x, y, 85) || onPuddle(x, y, 20) || (pathDistance(x, y, mapSize, paths) < WORLD.pathWidth && rng() < 0.6)) continue; // 路上被踩過，比較少
-    sticks.push({ type: 'stick', x, y, spr: pick(leafSprites), scale: 0.6 + rng() * 0.45 });
-  }
-  for (let i = 0; i < WORLD.sticks; i++) {
-    sticks.push({ type: 'stick', x: rng() * mapSize, y: rng() * mapSize, spr: pick(stickSprites), scale: 0.7 + rng() * 0.45 });
   }
 
   // 地上的濕泥斑塊（讓重複的地面看不出來）

@@ -51,6 +51,7 @@ function breakMonster(m) {
 function dropBones(x, y, dir, kind, flip) { // flip = 1：圖左右翻面
   recordEvent(['bones', x, y, dir, kind, flip]);
   bones.push({ x, y, dir, kind, flip, age: 0, speed: rand(0.88, 1.12) }); // 每隻散開的快慢差一點點
+  lowerPlantsAt(x, y);
   // 碎骨屑往外彈，加一點骨粉
   for (let i = 0; i < 9; i++) {
     addParticle('bone', x, y, rand(12, 45), {

@@ -56,6 +56,13 @@ const CONFIG = {
   depthDamage: 2,          // 每深一層，怪物每次多多少傷害
   depthXp: 5,              // 每深一層，每隻怪多多少經驗
 
+  // 金幣：怪物死掉時掉在地上（目前還不能撿）
+  goldChance: 0.25,        // 掉金幣的機率（0.25 = 大約四隻掉一堆）
+  goldMin: 3,              // 第 1 層一堆最少幾枚
+  goldMax: 12,             // 第 1 層一堆最多幾枚
+  depthGold: 0.3,          // 每深一層，金額多幾成（0.3 = 多三成）
+  goldOnGround: 150,       // 地上最多留幾堆，太多時最舊的消失
+
   // 網頁被暫停（手機背景、鎖螢幕、電腦睡眠）後回來
   awayMaxHours: 8,         // 最多算幾小時
   awaySimulateMinutes: 10, // 前幾分鐘真的一步步補跑，其餘用打怪速度估算
@@ -68,6 +75,7 @@ const canvas = document.getElementById('game');
 let ctx = canvas.getContext('2d'); // 畫水面倒影時會暫時換成另一張畫布
 let mirrored = false;               // 正在畫倒影（倒影不用畫腳下的影子）
 const hud = document.getElementById('hud');
+let golds = []; // 掉在地上的金幣 { x, y, amount, flip, size, t }
 let W = 0, H = 0, DPR = 1;
 let maxDpr = 3; // 畫面最高的細緻度（3 = 跟 iPhone 的螢幕一樣細，草和石碑才不會糊）
 let SAFE = { l: 0, r: 0, b: 0 }; // 手機瀏海、底部橫條佔掉的寬度
@@ -164,6 +172,14 @@ function moveWithSteering(e, ux, uy, step, radius) {
   }
   e.x += ux * step;
   e.y += uy * step;
+}
+
+// 往 (tx, ty) 走 step 的距離：蕨類叢會繞過去（walk.js），墓碑會往旁邊閃。回傳走的方向
+function walkToward(e, tx, ty, step) {
+  const ox = e.x, oy = e.y, v = walkDir(e, tx, ty);
+  moveWithSteering(e, v.x, v.y, step, 12);
+  stayWalkable(e, ox, oy);
+  return Math.atan2(v.y, v.x);
 }
 
 // 墓碑會擋路：把角色或怪物推出墓碑外
@@ -282,6 +298,7 @@ function levelUpFx(x, y) {
 
 function reset() {
   world = buildWorld(MAP_SIZE, 1 + Math.floor(Math.random() * 1e9));
+  buildWalk();       // 哪裡被蕨類佔住、走不進去（walk.js）
   player = {
     x: MAP_SIZE / 2, y: MAP_SIZE / 2,
     hp: CONFIG.playerHp, mana: CONFIG.playerMana, castTimer: 0, facing: 0, walking: false, hurtFlash: 0,
@@ -296,6 +313,7 @@ function reset() {
   lights = [];       // 爆炸瞬間照亮地板的光
   scorches = [];     // 地上的焦痕
   clearBones();      // 地上的骨頭（bones.js）
+  golds = [];        // 地上的金幣
   shake = 0;         // 畫面震動強度
   respawnTimer = CONFIG.respawnInterval;
   kills = 0;
@@ -333,6 +351,38 @@ const JUMP_TIME = 0.8;  // 跳下去的動作幾秒
 
 function floorSpeed() { return CONFIG.monsterSpeed + CONFIG.depthSpeed * (depth - 1); }
 function floorDamage() { return CONFIG.monsterDamage + CONFIG.depthDamage * (depth - 1); }
+// ---------- 金幣：怪物死掉時有機會掉一堆在地上（目前還不能撿，也不存檔） ----------
+function dropGold(x, y, amount) {
+  if (amount === undefined) {
+    if (Math.random() >= CONFIG.goldChance) return;
+    amount = Math.round(rand(CONFIG.goldMin, CONFIG.goldMax) * (1 + CONFIG.depthGold * (depth - 1)));
+  }
+  const a = rand(0, Math.PI * 2), r = rand(10, 22); // 稍微偏開，不要蓋在骨頭正中間
+  let gx = x + Math.cos(a) * r, gy = y + Math.sin(a) * r;
+  if (!walkable(gx, gy)) { gx = x; gy = y; } // 不掉進蕨類叢裡（看不到）
+  placeGold(gx, gy, amount, Math.random() < 0.5);
+}
+function placeGold(x, y, amount, flip) {
+  recordEvent(['gold', x, y, amount, flip]);
+  golds.push({ x, y, amount, flip, size: amount < 6 ? 0 : amount < 15 ? 1 : 2, t: time }); // 錢越多，堆得越大
+  if (golds.length > CONFIG.goldOnGround) golds.shift();
+}
+function deathReplay0(frames) { return frames.length ? frames[0].t : Infinity; } // 回放從什麼時候開始
+// 金幣平躺在地上：在所有人腳下，跟地面一樣被火光照亮、被霧遮住
+function drawGold(cam, zoom) {
+  const art = worldArt.goldSprites, hw = W / 2 / zoom + 40, hh = H / 2 / zoom + 40;
+  for (const g of golds) {
+    const sp = art && art[g.size];
+    if (!sp || !sp.c) continue; // 圖片還沒載好
+    const s = toScreen(g.x, g.y);
+    if (Math.abs(s.sx - cam.sx) > hw || Math.abs(s.sy - cam.sy) > hh || exploredValue(g.x, g.y) === 0) continue;
+    const a = fine(sp);
+    if (g.flip) { ctx.save(); ctx.translate(s.sx * 2, 0); ctx.scale(-1, 1); } // 左右翻面，看起來不會都一樣
+    ctx.drawImage(sized(a, 1), s.sx - a.ax, s.sy - a.ay, a.w, a.h);
+    if (g.flip) ctx.restore();
+  }
+}
+
 function floorXp() { return CONFIG.monsterXp + CONFIG.depthXp * (depth - 1); }
 
 // 墜落點進入視野 → 發現了
@@ -452,7 +502,7 @@ const MAP_EDGE = 70; // 離地圖邊緣至少多遠
 function findSpot(minDist) {
   for (let i = 0; i < 60; i++) {
     const x = rand(MAP_EDGE, MAP_SIZE - MAP_EDGE), y = rand(MAP_EDGE, MAP_SIZE - MAP_EDGE);
-    if (Math.hypot(x - player.x, y - player.y) < minDist) continue;
+    if (Math.hypot(x - player.x, y - player.y) < minDist || !walkable(x, y)) continue;
     if (Math.hypot(x - world.pit.x, y - world.pit.y) < world.pit.r + 50) continue;
     if (world.graveGrid.near(x, y, 60, g => Math.hypot(g.x - x, g.y - y) < g.r + 40)) continue;
     return { x, y };
@@ -487,6 +537,7 @@ function findUnexplored(minDist) {
 }
 
 function spawnMonsterAt(x, y, home, pack) {
+  ({ x, y } = nearestWalkable(x, y)); // 不要長在蕨類叢裡
   const wobble = Math.random() * 10; // 每隻的節奏和面向都不一樣
   monsters.push({
     x, y, hp: CONFIG.monsterHp, maxHp: CONFIG.monsterHp,
@@ -563,9 +614,10 @@ function recordFrame() {
 function startReplay() {
   replaying = {
     frames: deathReplay, i: 0, acc: 0, hold: 0,
-    saved: { player, monsters, fireballs, particles, texts, lights, scorches, bones, time, level, gameOver },
+    saved: { player, monsters, fireballs, particles, texts, lights, scorches, bones, golds, time, level, gameOver },
   };
   deathReplay = null;
+  golds = golds.filter(g => g.t < deathReplay0(replaying.frames)); // 回放期間掉的，回放時再掉一次
   particles = []; texts = []; lights = []; scorches = []; bones = [];
   gameOver = false;
   applyFrame(replaying.frames[0]);
@@ -586,6 +638,7 @@ function replayEvent(ev) {
   else if (type === 'explode') explodeFx(x, y);
   else if (type === 'chips') emitStoneChips({ x, y });
   else if (type === 'bones') dropBones(x, y, ev[3], ev[4], ev[5]);
+  else if (type === 'gold') placeGold(x, y, ev[3], ev[4]);
   else if (type === 'levelup') levelUpFx(x, y);
   else if (type === 'text') addText(x, y, ev[3], ev[4], ev[5], ev[6], ev[7]);
 }
@@ -617,7 +670,7 @@ function updateReplay(dt) {
 function endReplay() {
   const sv = replaying.saved;
   player = sv.player; monsters = sv.monsters; fireballs = sv.fireballs;
-  particles = sv.particles; texts = sv.texts; lights = sv.lights; scorches = sv.scorches; bones = sv.bones;
+  particles = sv.particles; texts = sv.texts; lights = sv.lights; scorches = sv.scorches; bones = sv.bones; golds = sv.golds;
   time = sv.time; level = sv.level; gameOver = sv.gameOver;
   replaying = null;
   lastTick = Date.now(); // 回放的時間不算進遊戲
@@ -1097,26 +1150,20 @@ function update(dt) {
     if (!player.spot) player.spot = findFiringSpot(inRange[0]) || findEscapeSpot();
     const sp = player.spot;
     sp.timer -= dt;
-    const a = Math.atan2(sp.y - player.y, sp.x - player.x);
-    moveWithSteering(player, Math.cos(a), Math.sin(a), CONFIG.playerSpeed * dt, 12);
-    player.facing = a;
+    player.facing = walkToward(player, sp.x, sp.y, CONFIG.playerSpeed * dt);
     player.walking = true;
     player.waypoint = null;
     if (sp.timer <= 0 || dist(player, sp) < 8) player.spot = null; // 到了（或走太久）就重新判斷
   } else if (descending) {
     // 玩家選了往下一層：走向墜落點，到了洞口就跳
-    const a = Math.atan2(world.pit.y - player.y, world.pit.x - player.x);
-    moveWithSteering(player, Math.cos(a), Math.sin(a), CONFIG.playerSpeed * dt, 12);
-    player.facing = a;
+    player.facing = walkToward(player, world.pit.x, world.pit.y, CONFIG.playerSpeed * dt);
     player.walking = true;
     player.waypoint = null;
     if (dist(player, world.pit) < world.pit.r + 14) player.jump = dt;
   } else if (seen.length) {
     // 看到怪了，但還打不到：走過去
     const m = seen[0];
-    const a = Math.atan2(m.y - player.y, m.x - player.x);
-    moveWithSteering(player, Math.cos(a), Math.sin(a), CONFIG.playerSpeed * dt, 12);
-    player.facing = a;
+    player.facing = walkToward(player, m.x, m.y, CONFIG.playerSpeed * dt);
     player.walking = true;
     // 原本要去的地方留著，打完繼續走
   } else {
@@ -1127,12 +1174,10 @@ function update(dt) {
       player.waypointTimer = 5 + dist(player, player.waypoint) / CONFIG.playerSpeed * 1.5; // 走太久就換一個
     }
     const w = player.waypoint;
-    const a = Math.atan2(w.y - player.y, w.x - player.x);
-    moveWithSteering(player, Math.cos(a), Math.sin(a), CONFIG.playerSpeed * dt, 12);
-    player.facing = a;
+    player.facing = walkToward(player, w.x, w.y, CONFIG.playerSpeed * dt);
     player.walking = true;
   }
-  pushOutOfGraves(player, 12);
+  { const ox = player.x, oy = player.y; pushOutOfGraves(player, 12); stayWalkable(player, ox, oy); }
   player.x = clamp(player.x, 10, MAP_SIZE - 10);
   player.y = clamp(player.y, 10, MAP_SIZE - 10);
   explore();
@@ -1168,9 +1213,9 @@ function update(dt) {
           m.pause = rand(1, 3.5);
           const a = Math.random() * Math.PI * 2, r = Math.random() * CONFIG.monsterWanderRange;
           m.wander = { x: m.home.x + Math.cos(a) * r, y: m.home.y + Math.sin(a) * r };
+          if (!walkLine(m.x, m.y, m.wander.x, m.wander.y)) m.wander = { x: m.x, y: m.y }; // 不晃進蕨類叢
         } else {
-          const a = Math.atan2(m.wander.y - m.y, m.wander.x - m.x);
-          moveWithSteering(m, Math.cos(a), Math.sin(a), CONFIG.monsterWanderSpeed * dt, 12);
+          walkToward(m, m.wander.x, m.wander.y, CONFIG.monsterWanderSpeed * dt);
         }
       }
     } else {
@@ -1181,9 +1226,8 @@ function update(dt) {
         m.pause = 0;
         continue;
       }
-      const a = Math.atan2(player.y - m.y, player.x - m.x);
       if (d > 26) {
-        moveWithSteering(m, Math.cos(a), Math.sin(a), floorSpeed() * dt, 12);
+        walkToward(m, player.x, player.y, floorSpeed() * dt);
       } else if (m.hitTimer <= 0) {
         const dmg = DEV.god ? 0 : floorDamage() * DEV.damageMul;
         player.hp -= dmg;
@@ -1196,6 +1240,7 @@ function update(dt) {
   }
   // 怪物之間互相推開，不要疊在一起
   const awake = monsters.filter(m => !m.asleep);
+  for (const m of awake) { m.ox = m.x; m.oy = m.y; }
   for (let i = 0; i < awake.length; i++) {
     for (let j = i + 1; j < awake.length; j++) {
       const a = awake[i], b = awake[j];
@@ -1208,7 +1253,7 @@ function update(dt) {
       }
     }
   }
-  for (const m of awake) { pushOutOfGraves(m, 12); animateMonster(m, dt); }
+  for (const m of awake) { pushOutOfGraves(m, 12); stayWalkable(m, m.ox, m.oy); animateMonster(m, dt); }
 
   // 火球飛行
   for (const f of fireballs) {
@@ -1236,6 +1281,7 @@ function update(dt) {
     kills++;
     gainXp(floorXp());
     breakMonster(m); // 骨架散開（bones.js）
+    dropGold(m.x, m.y);
     return false;
   });
 }
@@ -1243,7 +1289,7 @@ function update(dt) {
 // 這個位置能不能站（在地圖內、不在墓碑上）
 function canStand(x, y) {
   return x > 30 && y > 30 && x < MAP_SIZE - 30 && y < MAP_SIZE - 30
-    && Math.hypot(x - world.pit.x, y - world.pit.y) > world.pit.r + 16
+    && Math.hypot(x - world.pit.x, y - world.pit.y) > world.pit.r + 16 && walkable(x, y)
     && !world.graveGrid.near(x, y, 40, g => Math.hypot(g.x - x, g.y - y) < g.r + 16);
 }
 
@@ -1482,7 +1528,7 @@ function drawGroundSprite(img, x, y, r, alpha) {
 // 光照的做法：先把整個場景畫好，再蓋上一張「光照圖」相乘。
 // 光照圖平常很暗（環境光），只有火球、法杖、爆炸附近是亮的。
 const LIGHT = {
-  ambient: 'rgb(108,128,172)', // 環境光（月光）：數字越小場景越暗，偏冷藍色，火光才顯得暖
+  ambient: 'rgb(84,98,134)',   // 環境光（月光）：數字越小場景越暗，偏冷藍色，火光才顯得暖
   scale: 0.5,               // 光照圖解析度（0.5 = 一半，比較省效能）
   fireball: 330,            // 火球照亮的範圍
   staff: 230,               // 法杖照亮的範圍
@@ -1596,6 +1642,7 @@ function drawScene() {
 
   drawBoneGround();  // 已經變成地面的骨頭（bones.js）
   for (const b of bones) if (b.age > 1) drawBones(b); // 剛躺平的骨頭在所有人腳下
+  drawGold(cam, zoom);
 
   // 角色、怪物、草叢、墓碑依照前後順序畫（越下面越晚畫）
   const halfW = W / 2 / zoom + 140, halfH = H / 2 / zoom + 160;
@@ -1751,6 +1798,9 @@ const FOG = {
   scale: 0.25,                    // 迷霧圖的解析度（霧本來就模糊，用低解析度省效能）
   haze: 'rgba(14,20,33,0.52)',    // 走過的地方蓋上的薄霧
   mist: 0.1,                      // 薄霧裡飄動的霧氣有多明顯
+  viewMist: 0.3,                  // 看得到的地方也飄著一層淡淡的地霧（0 = 沒有）
+  viewMistColor: '46,54,70',      // 地霧的顏色（暗暗的灰藍，畫面才不會變白）
+  viewMistClear: 0.45,            // 法師身邊多大一圈霧比較淡（× 視野），越遠霧越濃
 };
 const fogCanvas = document.createElement('canvas');   // 整個畫面的迷霧
 const fctx = fogCanvas.getContext('2d');
@@ -1774,7 +1824,8 @@ function updateSight(t) {
   }
   sctx.putImageData(sightImg, 0, 0);
 }
-const mistSprite = (() => { // 一團一團的霧氣，左右上下可以無縫接起來
+// 一團一團的霧氣，左右上下可以無縫接起來
+function makeMist(color) {
   const c = document.createElement('canvas');
   c.width = c.height = 256;
   const g = c.getContext('2d'), rng = makeRng(9);
@@ -1782,14 +1833,16 @@ const mistSprite = (() => { // 一團一團的霧氣，左右上下可以無縫�
     const x = rng() * 256, y = rng() * 256, r = 22 + rng() * 46;
     for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
       const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
-      gr.addColorStop(0, 'rgba(150,160,180,0.35)');
-      gr.addColorStop(1, 'rgba(150,160,180,0)');
+      gr.addColorStop(0, `rgba(${color},0.35)`);
+      gr.addColorStop(1, `rgba(${color},0)`);
       g.fillStyle = gr;
       g.fillRect(0, 0, 256, 256);
     }
   }
   return c;
-})();
+}
+const mistSprite = makeMist('150,160,180');
+let viewMistSprite = makeMist(FOG.viewMistColor);
 
 function drawFog() {
   const w = Math.ceil(W * FOG.scale), h = Math.ceil(H * FOG.scale);
@@ -1833,6 +1886,22 @@ function drawFog() {
   updateSight(t);
   fctx.globalCompositeOperation = 'destination-out';
   fctx.drawImage(sightCanvas, player.x - R, player.y - R, R * 2, R * 2);
+  // 5. 看得到的地方也有一層地霧：兩層往不同方向慢慢飄，只補在挖空的地方（畫在既有的霧後面）
+  if (FOG.viewMist > 0) {
+    fctx.globalCompositeOperation = 'destination-over';
+    for (const [size, sx, sy, a] of [[900, 7, -4, 1], [560, -5, 6, 0.7]]) {
+      const ox = (t * sx) % size, oy = (t * sy) % size;
+      fctx.globalAlpha = FOG.viewMist * a;
+      for (let x = Math.floor((player.x - R) / size) * size + ox - size; x < player.x + R; x += size)
+        for (let y = Math.floor((player.y - R) / size) * size + oy - size; y < player.y + R; y += size) fctx.drawImage(viewMistSprite, x, y, size, size);
+    }
+    fctx.globalAlpha = 1;
+    // 法師身邊的霧淡一點，越遠越濃
+    const c = FOG.viewMistClear * R, g = fctx.createRadialGradient(player.x, player.y, 0, player.x, player.y, c);
+    g.addColorStop(0, 'rgba(0,0,0,0.75)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    fctx.globalCompositeOperation = 'destination-out';
+    fctx.fillStyle = g; fctx.fillRect(player.x - c, player.y - c, c * 2, c * 2);
+  }
   fctx.restore();
 
   ctx.save();
@@ -2050,6 +2119,7 @@ function drawProp(p, s, visible) {
       const target = covers(player) || visible.some(covers) ? 0.12 : 1;
       p.alpha += (target - p.alpha) * 0.12;
       ctx.globalAlpha = p.alpha;
+      if (p.low && p.scale > p.low) p.scale = Math.max(p.low, p.scale * 0.985); // 被倒下的怪物壓低，大約 1 秒
     }
     drawPlant(p, s, performance.now() / 1000);
     ctx.globalAlpha = 1;
