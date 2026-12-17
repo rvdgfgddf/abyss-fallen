@@ -7,6 +7,7 @@ const SOUND = {
   cast: 0.28,         // 發射的音量：只是陪襯，要比爆炸小很多
   castHigh: 3800,     // 發射聲高於這個頻率的尖銳部分會變柔
   boom: 0.8,          // 爆炸的音量
+  step: 0.16,         // 法師腳步聲的音量：赤腳踩土，輕輕的
   music: 0.5,         // 背景音樂的音量
   rain: 0.15,         // 雨最大時的音量
   near: 70,           // 這個距離內是最大聲、最飽滿
@@ -20,9 +21,9 @@ const SOUND = {
   gap: 0.07,          // 同一種聲音最短間隔（秒）
 };
 // 同一種爆炸的不同版本：輪流播，耳朵才不會累
-const SOUND_SETS = { boom1: ['boom1', 'boom1b', 'boom1c', 'boom1d', 'boom1e', 'boom1f'] };
+const SOUND_SETS = { boom1: ['boom1', 'boom1b', 'boom1c', 'boom1d', 'boom1e', 'boom1f'], step: ['step1', 'step2', 'step3', 'step4'] };
 const SOUND_KEY = 'abyss-fallen-sound';
-const sound = { on: true, ctx: null, out: null, files: {}, buffers: {}, last: {}, deck: [], lastBoom: '', music: null, rain: null, tired: 0, tiredAt: 0, boom: 'boom1' };
+const sound = { on: true, ctx: null, out: null, files: {}, buffers: {}, last: {}, music: null, rain: null, decks: {}, lastOf: {}, tired: 0, tiredAt: 0, boom: 'boom1' };
 try { sound.on = localStorage.getItem(SOUND_KEY) !== 'off'; } catch (e) { /* 讀不到就用預設：開 */ }
 
 // 聲音檔自己的版本號：換了聲音檔才加 1，手機才會重新下載（不跟著程式的版本走，免得每次更新都重載 2 MB）
@@ -91,16 +92,17 @@ function loadSounds(name) { for (const n of SOUND_SETS[name] || [name]) loadSoun
 function pickSound(name) {
   const set = SOUND_SETS[name];
   if (!set) return name;
-  if (!sound.deck.length) {
-    sound.deck = set.slice();
-    for (let i = sound.deck.length - 1; i > 0; i--) {
+  const deck = sound.decks[name] || (sound.decks[name] = []); // 每一種聲音各洗各的牌
+  if (!deck.length) {
+    deck.push(...set);
+    for (let i = deck.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      const t = sound.deck[i]; sound.deck[i] = sound.deck[j]; sound.deck[j] = t;
+      const t = deck[i]; deck[i] = deck[j]; deck[j] = t;
     }
-    if (sound.deck[sound.deck.length - 1] === sound.lastBoom) sound.deck.unshift(sound.deck.pop());
+    if (deck[deck.length - 1] === sound.lastOf[name]) deck.unshift(deck.pop());
   }
-  sound.lastBoom = sound.deck.pop();
-  return sound.buffers[sound.lastBoom] ? sound.lastBoom : name; // 還沒載好就先用原版
+  const pick = sound.lastOf[name] = deck.pop();
+  return sound.buffers[pick] ? pick : set.find(n => sound.buffers[n]) || name; // 還沒載好就先用載好的
 }
 
 // 玩家點了畫面：打開聲音
@@ -120,6 +122,7 @@ function unlockSound() {
     limit.connect(sound.ctx.destination);
     loadSound('cast');
     loadSounds(sound.boom);
+    loadSounds('step');
     loadSound(MUSIC.name);
   }
   if (sound.ctx.state === 'running') return;
@@ -142,7 +145,8 @@ document.addEventListener('visibilitychange', () => {
 // 在地圖的 (x, y) 發出聲音：離法師越遠越小聲，左右也聽得出來
 function playSound(name, x, y, volume) {
   const c = sound.ctx;
-  if (!sound.on || !c || c.state !== 'running' || !sound.buffers[name]) return;
+  const set = SOUND_SETS[name];
+  if (!sound.on || !c || c.state !== 'running' || !(sound.buffers[name] || set && set.some(n => sound.buffers[n]))) return;
   if (document.hidden || entering || awayReport || backlog > 0.5) return; // 補跑離開的時間時不出聲
   if (c.currentTime - (sound.last[name] || -1) < SOUND.gap) return;
   sound.last[name] = c.currentTime;
@@ -151,8 +155,8 @@ function playSound(name, x, y, volume) {
   // 一直爆炸就慢慢變小聲，耳朵才不會累；停幾秒後的第一發又是完整的音量
   sound.tired *= Math.exp(-(c.currentTime - sound.tiredAt) / SOUND.rest);
   sound.tiredAt = c.currentTime;
-  const calm = 1 / (1 + SOUND.tire * sound.tired);
-  if (name !== 'cast') sound.tired++;
+  const calm = name === 'step' ? 1 : 1 / (1 + SOUND.tire * sound.tired); // 腳步不受爆炸影響
+  if (name.startsWith('boom')) sound.tired++;
   const src = c.createBufferSource(), gain = c.createGain();
   src.buffer = sound.buffers[pickSound(name)];
   src.playbackRate.value = 1 + (Math.random() * 2 - 1) * SOUND.vary;

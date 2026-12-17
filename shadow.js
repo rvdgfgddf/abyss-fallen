@@ -71,6 +71,7 @@ function drawCastShadows(cam, zoom, lightList) {
   }
   if (player.hp > 0 && !player.jump) {
     leanShadow(player.x, player.y, 1, c => {
+      if (mageArt.ready) { const d = player.dir || 0; drawMageCell(c, mageArt.sil[d], d, player.frame ?? MAGE.walkFrames, 0, 0); return; }
       c.beginPath();
       c.moveTo(-12, 0); c.lineTo(12, 0); c.lineTo(7, -30); c.lineTo(-7, -30); c.closePath();
       c.moveTo(8, -36); c.arc(0, -36, 8, 0, Math.PI * 2);
