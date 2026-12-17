@@ -99,12 +99,24 @@ window.addEventListener('orientationchange', () => {
   for (const ms of [100, 300, 600]) setTimeout(resize, ms);
 });
 resize();
-// iPhone 的 Chrome 剛開啟時，有時量到錯的細緻度或大小，之後也不會通知，整個畫面就一直糊。每秒再量一次，不一樣就重設
+// iPhone 的 Chrome 剛開啟時，網頁先在背景準備好才放上螢幕。那時 iPhone 以為螢幕只有 1 倍細，
+// 替畫布準備了低解析度的顯示層，之後也不更新：切細緻度也沒用，整個畫面一直糊，重新整理才好。
+// 把畫布拿下來馬上放回去，iPhone 就會照現在的螢幕重新準備（同一瞬間完成，畫面不會閃）
+function refreshCanvas() {
+  const parent = canvas.parentNode, next = canvas.nextSibling;
+  if (!parent) return;
+  parent.removeChild(canvas);
+  parent.insertBefore(canvas, next);
+}
+for (const ms of [1000, 3000, 8000]) setTimeout(refreshCanvas, ms); // 剛開啟的幾秒內，什麼時候放上螢幕不一定
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshCanvas(); });
+window.addEventListener('pageshow', refreshCanvas);
+// 量到的細緻度或大小也可能是錯的，之後不會通知。每秒再量一次，不一樣就重設
 setInterval(() => {
   if (document.hidden) return;
   const vv = window.visualViewport;
   const w = Math.max(1, Math.round(vv ? vv.width : window.innerWidth)), h = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
-  if (Math.min(window.devicePixelRatio || 1, maxDpr) !== DPR || w !== W || h !== H) resize();
+  if (Math.min(window.devicePixelRatio || 1, maxDpr) !== DPR || w !== W || h !== H) { resize(); refreshCanvas(); }
 }, 1000);
 
 // ---------- 等角（45 度俯視）座標換算 ----------
