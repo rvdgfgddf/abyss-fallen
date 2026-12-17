@@ -99,12 +99,15 @@
     });
   }
   button('全部打開', () => { layersOff.clear(); showLayers(); });
-  if (window.devicePixelRatio > 1) {
-    const names = { 3: '最高', 2: '高', 1.5: '中', 1: '低' }, top = window.devicePixelRatio > 2 ? 3 : 2;
-    if (top === 2) maxDpr = 2;
-    const label = () => '細緻度：' + names[maxDpr];
-    const b = button(label, () => { sharpness.auto = false; maxDpr = { 3: 2, 2: 1.5, 1.5: 1, 1: top }[maxDpr]; resize(); });
-    setInterval(() => { b.textContent = label(); }, 1000); // 自動降低時，按鈕上的字也要跟著變
+  {
+    // 手機的細緻度每次用到才量（Chrome 剛開啟時可能先量到錯的）；電腦螢幕沒得調，按鈕就藏起來
+    const names = { 3: '最高', 2: '高', 1.5: '中', 1: '低' }, top = () => window.devicePixelRatio > 2 ? 3 : 2;
+    const now = () => Math.min(maxDpr, top());
+    const label = () => '細緻度：' + names[now()];
+    const b = button(label, () => { sharpness.auto = false; maxDpr = { 3: 2, 2: 1.5, 1.5: 1, 1: top() }[now()]; resize(); });
+    const show = () => { b.textContent = label(); b.style.display = window.devicePixelRatio > 1 ? '' : 'none'; };
+    show();
+    setInterval(show, 1000); // 自動降低時，按鈕上的字也要跟著變
   }
   button('手機測速', () => {
     let box = document.getElementById('speed');

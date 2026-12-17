@@ -7,6 +7,7 @@
 const SHARP = {
   on: typeof CSS !== 'undefined' && CSS.supports('-webkit-touch-callout: none'), // 只有 iPhone、iPad 需要
   steps: 6,       // 大小每減半，中間分成幾種
+  done: 0, total: 0, // 清晰版載好幾張、總共幾張
   budget: 4,      // 每格畫面最多花幾毫秒準備，避免頓一下
   left: 0, zoom: 0, still: 0,
 };
@@ -36,20 +37,21 @@ const MAP_ART_HD = {
   leaf1: [147, 77.5, 70.5, 39.5], leaf2: [115.5, 59, 57.5, 30], leaf3: [191.5, 97.5, 96, 48],
 };
 // 在背景載入清晰版，載好一張換一張；載不到就繼續用一般的圖
+// 地板佔最大片、檔案也最大（4 張共 4 MB），先載；第一次進來在載完前會比較糊，重新整理時已經存在手機裡就很快
 function loadHd() {
   if (SHARP.loading || !SHARP.on || !worldArt) return;
   SHARP.loading = true;
-  const jobs = [];
+  const jobs = [], ground = [];
+  for (let i = 0; i < 4; i++) jobs.push(['ground' + i, c => { ground[i] = c; if (ground.filter(Boolean).length === 4) GROUND.hd = ground; }]);
   for (const kind of ['grave', 'stick', 'leaf']) worldArt[kind + 'Sprites'].forEach((spr, i) => jobs.push([kind + i, c => { spr.hd = hdSprite(kind + i, c); }]));
   for (const kind of ['fern', 'grass']) worldArt[kind + 'Sprites'].forEach((spr, i) => {
     for (const part of kind === 'fern' ? 'blrcf' : 'g') jobs.push([kind + i + part, c => { (spr.hd || (spr.hd = {}))[part] = hdSprite(kind + i + part, c); }]);
   });
-  const ground = [];
-  for (let i = 0; i < 4; i++) jobs.push(['ground' + i, c => { ground[i] = c; if (ground.filter(Boolean).length === 4) GROUND.hd = ground; }]);
+  SHARP.total = jobs.length;
   // 一次載 4 張，不跟聲音和怪物的圖搶
   const next = () => {
     const job = jobs.shift();
-    if (job) loadArt(job[0], c => { job[1](c); next(); }, next, 'map/hd', HD_VERSION);
+    if (job) loadArt(job[0], c => { job[1](c); SHARP.done++; next(); }, () => { SHARP.done++; next(); }, 'map/hd', HD_VERSION);
   };
   for (let i = 0; i < 4; i++) next();
 }

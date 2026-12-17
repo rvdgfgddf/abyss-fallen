@@ -99,6 +99,13 @@ window.addEventListener('orientationchange', () => {
   for (const ms of [100, 300, 600]) setTimeout(resize, ms);
 });
 resize();
+// iPhone 的 Chrome 剛開啟時，有時量到錯的細緻度或大小，之後也不會通知，整個畫面就一直糊。每秒再量一次，不一樣就重設
+setInterval(() => {
+  if (document.hidden) return;
+  const vv = window.visualViewport;
+  const w = Math.max(1, Math.round(vv ? vv.width : window.innerWidth)), h = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
+  if (Math.min(window.devicePixelRatio || 1, maxDpr) !== DPR || w !== W || h !== H) resize();
+}, 1000);
 
 // ---------- 等角（45 度俯視）座標換算 ----------
 // 遊戲邏輯都在平面世界座標 (x, y)，畫的時候轉成斜 45 度
@@ -979,9 +986,12 @@ function hideHud(hide) {
 }
 
 // 手機跑不動最高的細緻度，就自動降到 2 倍（連續 5 秒平均不到 50 張才降；剛打開的 30 秒還在載圖，不算）
-const sharpness = { auto: true, sec: 0, frames: 0 };
+// 從背景切回來也重新等 30 秒（iPhone 切回來時常常先卡幾秒），清晰圖還在載入時也不算
+const sharpness = { auto: true, sec: 0, frames: 0, since: 0 };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sharpness.since = performance.now(); });
 function watchSpeed(real) {
-  if (!sharpness.auto || performance.now() < 30000 || DPR <= 2 || real > 0.5 || entering || intro) { sharpness.sec = sharpness.frames = 0; return; }
+  if (!sharpness.auto || performance.now() - sharpness.since < 30000 || DPR <= 2 || real > 0.5 || entering || intro
+    || (SHARP.on && SHARP.done < SHARP.total)) { sharpness.sec = sharpness.frames = 0; return; }
   sharpness.sec += real; sharpness.frames++;
   if (sharpness.sec < 5) return;
   if (sharpness.frames / sharpness.sec < 50) { maxDpr = 2; resize(); }

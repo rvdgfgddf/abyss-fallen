@@ -21,7 +21,8 @@
     last = now;
     if (now - start < 1000) return;
     const fps = Math.round(frames * 1000 / (now - start));
-    box.textContent = `${old ? '舊版　' : ''}FPS ${fps}\n最慢 ${Math.round(worst)} 毫秒` + (old ? '' : `\n第 ${ver} 版　細緻度 ${DPR}`);
+    box.textContent = `${old ? '舊版　' : ''}FPS ${fps}\n最慢 ${Math.round(worst)} 毫秒` + (old ? '' : `\n第 ${ver} 版　細緻度 ${DPR}`)
+      + (SHARP.on && SHARP.done < SHARP.total ? `\n清晰圖載入中 ${SHARP.done}/${SHARP.total}` : '');
     box.style.color = fps >= 50 ? '#7fd66a' : fps >= 30 ? '#f0c040' : '#ff5a40'; // 綠 = 順，黃 = 普通，紅 = 卡
     start = now; frames = worst = 0;
   }
