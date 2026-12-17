@@ -526,6 +526,7 @@ const MAP_ART = {
 function loadArt(name, onLoad, onFail, dir = 'map', version = dir === 'map' ? MAP_ART_VERSION : '', tries = 4) {
   if (typeof Image === 'undefined') return; // 測試程式裡沒有圖片功能
   const img = new Image();
+  if (dir === 'hero') img.fetchPriority = 'high'; // 法師的圖先下載
   img.src = `assets/${dir}/${name}.webp${version}`;
   // 載入時就解壓縮、存進畫布；直接畫圖片的話，瀏覽器會每一幀重新解壓，非常慢
   img.decode().then(() => {
