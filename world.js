@@ -507,6 +507,15 @@ function loadArt(name, onLoad, onFail, dir = 'map', version = dir === 'map' ? MA
   });
 }
 
+// 影子本來就柔和，縮成一半大小就夠了（省記憶體，手機上也比較不會閃）
+function halfSize(c) {
+  const h = document.createElement('canvas');
+  h.width = Math.ceil(c.width / 2); h.height = Math.ceil(c.height / 2);
+  h.getContext('2d').drawImage(c, 0, 0, h.width, h.height);
+  c.width = c.height = 0;
+  return h;
+}
+
 // 一種圖片的所有款式；載好之前 c 是 null（先不畫）
 // cast = 有另外一張影子
 function artSprites(kind, count, fallback, cast) {
@@ -514,7 +523,7 @@ function artSprites(kind, count, fallback, cast) {
     const name = kind + i, [w, h, ax, ay] = MAP_ART[name];
     const spr = { c: null, w, h, ax, ay };
     loadArt(name, img => { spr.c = img; }, () => Object.assign(spr, fallback(makeRng(i + 1), i)));
-    if (cast) loadArt(name + 's', c => { const [sw, sh, sx, sy] = MAP_ART[name + 's']; spr.cast = { c, w: sw, h: sh, ax: sx, ay: sy }; }, () => {});
+    if (cast) loadArt(name + 's', c => { const [sw, sh, sx, sy] = MAP_ART[name + 's']; spr.cast = { c: halfSize(c), w: sw, h: sh, ax: sx, ay: sy }; }, () => {});
     return spr;
   });
 }
@@ -537,7 +546,7 @@ function plantSprites(kind, count, parts, fallback) {
       loadArt(name, c => {
         loaded[part] = { c, w, h, ax, ay, part };
         if (--left || failed) return;
-        spr.cast = loaded.s;
+        if (loaded.s) { spr.cast = loaded.s; spr.cast.c = halfSize(spr.cast.c); }
         use([...parts].map(k => loaded[k]));
       }, () => {
         if (failed) return;

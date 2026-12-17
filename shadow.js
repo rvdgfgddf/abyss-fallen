@@ -42,13 +42,16 @@ function leanShadow(x, y, alpha, draw) {
 
 // 在地面畫好之後、其他東西之前畫
 function drawCastShadows(cam, zoom, lightList) {
-  const g = shctx, w = Math.ceil(W * SHADOW.scale), h = Math.ceil(H * SHADOW.scale);
+  // 影子圖的格子固定對齊地面（只移動整數格，剩下的零頭留到貼上去時再補），走路時細細的草影才不會閃
+  const g = shctx, S = SHADOW.scale, M = 2; // M：四周多畫幾格
+  const w = Math.ceil(W * S) + M * 2, h = Math.ceil(H * S) + M * 2;
+  const gx = Math.floor(camT.ox * S), gy = Math.floor(camT.oy * S);
   if (shadowCanvas.width !== w || shadowCanvas.height !== h) { shadowCanvas.width = w; shadowCanvas.height = h; }
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalCompositeOperation = 'source-over';
   g.globalAlpha = 1;
   g.clearRect(0, 0, w, h);
-  setWorld(g, SHADOW.scale);
+  g.setTransform(camT.s * S, 0, 0, camT.s * S, gx + M, gy + M);
 
   // 墓碑、蕨類、草（影子往右拖，所以左邊要多看遠一點）
   const halfW = W / 2 / zoom, halfH = H / 2 / zoom + 120;
@@ -86,6 +89,7 @@ function drawCastShadows(cam, zoom, lightList) {
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = SHADOW.dark * (1 - SHADOW.rain * rain.amount);
-  ctx.drawImage(shadowCanvas, 0, 0, canvas.width, canvas.height);
+  const up = DPR / S;
+  ctx.drawImage(shadowCanvas, (camT.ox * S - gx - M) * up, (camT.oy * S - gy - M) * up, w * up, h * up);
   ctx.restore();
 }

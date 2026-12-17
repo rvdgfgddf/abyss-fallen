@@ -7,10 +7,23 @@ const WATER = {
   detail: 0.5,     // 倒影的解析度（越小越省效能，也越柔和）
   strength: 0.9,   // 倒影的清楚程度
   ripple: 1.2,     // 水波晃動的幅度
+  perFrame: matchMedia('(pointer: coarse)').matches ? 2 : 99, // 每格畫面重算幾個水窪；手機輪流算，其他沿用剛才的圖
 };
 
 const mirrorCanvas = document.createElement('canvas'), mirrorCtx = mirrorCanvas.getContext('2d');
-const waveCanvas = document.createElement('canvas'), waveCtx = waveCanvas.getContext('2d');
+// 每個看得到的水窪各有兩張圖：wave = 倒影，glint = 水邊的反光
+const waterViews = { live: [], pool: [] };
+function takeView(p) {
+  const v = waterViews.pool.pop() || { wave: document.createElement('canvas'), glint: document.createElement('canvas') };
+  v.p = p; v.at = -1; v.lit = false;
+  waterViews.live.push(v);
+  return v;
+}
+function dropView(v) {
+  v.p = null;
+  if (waterViews.pool.length < 4) waterViews.pool.push(v);             // 留幾組重複使用
+  else v.wave.width = v.wave.height = v.glint.width = v.glint.height = 0; // 其餘馬上還給記憶體
+}
 
 // 圖片裡哪些地方真的有水（其餘是泥土，不用浪費力氣畫）。每張圖只算一次
 // spots：有水的位置，top / bottom：最上面和最下面的水，都是 0～1
@@ -34,7 +47,9 @@ function waterArea(spr) {
 }
 
 // 畫面上所有的水窪。在角色和草叢之前畫，所以站在水前面的東西會正常擋住水面
+let waterTurn = 0;
 function drawPuddles(cam, zoom, visible) {
+  const shown = [];
   for (const p of world.puddles) {
     const c = toScreen(p.x, p.y), hw = p.r * 1.5, hh = p.r * 0.75;
     if (Math.abs(c.sx - cam.sx) > W / 2 / zoom + hw || Math.abs(c.sy - cam.sy) > H / 2 / zoom + hh) continue;
@@ -47,12 +62,31 @@ function drawPuddles(cam, zoom, visible) {
     ctx.restore();
     // 視野外是霧，看不到倒影，不用算
     const near = clamp((CONFIG.sightRange + 40 - dist(p, player)) / 80, 0, 1);
-    if (near > 0) drawReflection(p, c, hw, hh, zoom, near, visible);
+    if (near > 0) shown.push({ p, c, hw, hh, near });
+  }
+  waterViews.live = waterViews.live.filter(v => shown.some(s => s.p === v.p) || dropView(v));
+  for (const s of shown) s.view = waterViews.live.find(v => v.p === s.p) || takeView(s.p);
+  // 最久沒算的先算
+  for (const s of shown.slice().sort((a, b) => a.view.at - b.view.at).slice(0, WATER.perFrame)) {
+    updateReflection(s.p, s.c, s.hw, s.hh, zoom, visible, s.view);
+    s.view.at = ++waterTurn;
+  }
+  for (const { c, hw, hh, near, view } of shown) {
+    if (view.at < 0) continue; // 還沒輪到
+    const put = img => ctx.drawImage(img, 0, 0, view.w, view.h, c.sx - hw, c.sy - hh, view.w / view.full, view.h / view.full);
+    ctx.globalAlpha = near * WATER.strength;
+    put(view.wave);
+    if (!view.lit) continue;
+    ctx.globalAlpha = near;
+    ctx.globalCompositeOperation = 'lighter';
+    put(view.glint);
+    ctx.globalCompositeOperation = 'source-over';
   }
   ctx.globalAlpha = 1;
 }
 
-function drawReflection(p, c, hw, hh, zoom, near, visible) {
+// 重算一個水窪的倒影和反光，存在 view 裡
+function updateReflection(p, c, hw, hh, zoom, visible, view) {
   const k = zoom * DPR * WATER.detail;
   const w = Math.ceil(hw * 2 * k), h = Math.ceil(hh * 2 * k);
   if (w < 4 || h < 4) return;
@@ -135,11 +169,13 @@ function drawReflection(p, c, hw, hh, zoom, near, visible) {
   }
 
   // 3. 水波：一條一條左右錯開，再用清楚的解析度剪成積水的形狀
-  const v = waveCtx, full = zoom * DPR, fw = Math.ceil(hw * 2 * full), fh = Math.ceil(hh * 2 * full);
-  if (waveCanvas.width < fw || waveCanvas.height < fh) {
-    waveCanvas.width = Math.max(fw, waveCanvas.width);
-    waveCanvas.height = Math.max(fh, waveCanvas.height);
-  }
+  const full = zoom * DPR, fw = Math.ceil(hw * 2 * full), fh = Math.ceil(hh * 2 * full);
+  view.w = fw; view.h = fh; view.full = full; view.lit = false;
+  const open = cv => {
+    if (cv.width < fw || cv.height < fh) { cv.width = Math.max(fw, cv.width); cv.height = Math.max(fh, cv.height); }
+    return cv.getContext('2d');
+  };
+  let v = open(view.wave);
   const cut = img => { // 只留下圖片有顏色的地方
     v.globalCompositeOperation = 'destination-in';
     v.globalAlpha = 1;
@@ -172,8 +208,6 @@ function drawReflection(p, c, hw, hh, zoom, near, visible) {
     drawRipples(v, p, hw, hh);
   }
   cut(p.spr.water);
-  ctx.globalAlpha = near * WATER.strength;
-  ctx.drawImage(waveCanvas, 0, 0, fw, fh, c.sx - hw, c.sy - hh, fw / full, fh / full);
 
   // 4. 水邊的反光點：火光照到才亮，越近越亮
   if (!p.spr.glint) return;
@@ -183,6 +217,8 @@ function drawReflection(p, c, hw, hh, zoom, near, visible) {
   for (const l of lights) shine.push([l, 170, l.life / l.max]);
   const lit = shine.filter(([o, r]) => { const s = toScreen(o.x, o.y); return Math.abs(s.sx - c.sx) < hw + r && Math.abs(s.sy - c.sy) < hh + r * 0.6; });
   if (!lit.length) return;
+  view.lit = true;
+  v = open(view.glint);
   clear();
   v.setTransform(full, 0, 0, full, (hw - c.sx) * full, (hh - c.sy) * full);
   v.globalCompositeOperation = 'lighter';
@@ -192,8 +228,4 @@ function drawReflection(p, c, hw, hh, zoom, near, visible) {
     v.drawImage(LIGHT_SPRITE, s.sx - r, s.sy - r * 0.6, r * 2, r * 1.2);
   }
   cut(p.spr.glint);
-  ctx.globalAlpha = near;
-  ctx.globalCompositeOperation = 'lighter';
-  ctx.drawImage(waveCanvas, 0, 0, fw, fh, c.sx - hw, c.sy - hh, fw / full, fh / full);
-  ctx.globalCompositeOperation = 'source-over';
 }

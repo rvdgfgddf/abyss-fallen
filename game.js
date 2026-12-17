@@ -577,7 +577,13 @@ function updateReplay(dt) {
   while (r.acc >= STEP && r.i < r.frames.length - 1) {
     r.acc -= STEP;
     r.i++;
+    rememberSpots();
+    const from = new Map([...monsters.map(m => [m.wobble, m]), ...fireballs.map(f => [f.seed, f])]), me = player;
     applyFrame(r.frames[r.i]);
+    // 每一格都是新的記錄：找出上一格的同一隻，移動才接得起來
+    player.ox = me.ox; player.oy = me.oy;
+    for (const e of monsters) { const o = from.get(e.wobble) || e; e.ox = o.x; e.oy = o.y; }
+    for (const e of fireballs) { const o = from.get(e.seed) || e; e.ox = o.x; e.oy = o.y; }
     for (const f of fireballs) emitTrail(f, STEP);
     updateEffects(STEP);
   }
@@ -663,7 +669,34 @@ function killRate() {
   return rateSeconds < 30 ? 0.25 : rateKills / rateSeconds; // 每秒擊殺幾隻
 }
 
+// 遊戲每秒走 30 步，畫面每秒畫 60 張：畫的時候把大家放在上一步和這一步中間，移動才會滑順
+// ox, oy, oz = 上一步的位置
+function movers() { return [player, ...monsters, ...fireballs, ...particles, ...texts]; }
+function rememberSpots() {
+  for (const e of movers()) { e.ox = e.x; e.oy = e.y; e.oz = e.z; }
+}
+function draw() {
+  const k = clamp((replaying ? replaying.acc : backlog) / STEP, 0, 1), now = time, moved = [];
+  for (const e of movers()) {
+    if (e.ox === undefined || Math.abs(e.x - e.ox) + Math.abs(e.y - e.oy) > 60) continue; // 剛出現，或是瞬間移動
+    moved.push(e, e.x, e.y, e.z);
+    e.x = e.ox + (e.x - e.ox) * k;
+    e.y = e.oy + (e.y - e.oy) * k;
+    if (e.z !== undefined) e.z = e.oz + (e.z - e.oz) * k;
+  }
+  time -= (1 - k) * STEP;
+  try { drawScene(); } finally { // 畫完放回真正的位置，不影響遊戲
+    time = now;
+    for (let i = 0; i < moved.length; i += 4) {
+      const e = moved[i];
+      e.x = moved[i + 1]; e.y = moved[i + 2];
+      if (moved[i + 3] !== undefined) e.z = moved[i + 3];
+    }
+  }
+}
+
 function step() {
+  rememberSpots();
   if (!gameOver) {
     const k0 = kills;
     update(STEP);
@@ -1485,7 +1518,7 @@ function drawLightMap(lightList) {
   ctx.drawImage(lightCanvas, 0, 0, canvas.width, canvas.height);
 }
 
-function draw() {
+function drawScene() {
   // 鏡頭跟著法師，爆炸時輕微震動
   const cam = toScreen(player.x, player.y);
   const zoom = viewZoom();
