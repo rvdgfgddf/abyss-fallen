@@ -72,8 +72,7 @@ let W = 0, H = 0, DPR = 1;
 let maxDpr = 3; // 畫面最高的細緻度（3 = 跟 iPhone 的螢幕一樣細，草和石碑才不會糊）
 let SAFE = { l: 0, r: 0, b: 0 }; // 手機瀏海、底部橫條佔掉的寬度
 
-// 色調：iPhone 的螢幕照原色顯示，看起來比較淡；很多 Android 螢幕會自己把顏色加濃
-// 所以只有照原色顯示的廣色域手機才加濃，其他維持原本的顏色
+// 色調：只留在測試面板比較用。iPhone 用了 canvas 的 filter，整個畫面會變糊，所以平常不能開
 const TONES = {
   '原本': '',
   '濃': 'brightness(1.08) contrast(1.1) saturate(1.3)',
@@ -81,7 +80,6 @@ const TONES = {
 };
 let tone = '原本';
 function setTone(name) { tone = name; canvas.style.filter = TONES[name]; }
-if (matchMedia('(color-gamut: p3) and (pointer: coarse)').matches) setTone('濃');
 
 // 用一個看不見的元素量出安全範圍
 const safeProbe = document.createElement('div');
@@ -991,12 +989,12 @@ function hideHud(hide) {
   document.body.classList.toggle('falling', hide);
 }
 
-// 手機跑不動最高的細緻度，就自動降到 2 倍（連續 3 秒平均不到 50 張才降）
+// 手機跑不動最高的細緻度，就自動降到 2 倍（連續 5 秒平均不到 50 張才降；剛打開的 30 秒還在載圖，不算）
 const sharpness = { auto: true, sec: 0, frames: 0 };
 function watchSpeed(real) {
-  if (!sharpness.auto || DPR <= 2 || real > 0.5 || entering || intro) { sharpness.sec = sharpness.frames = 0; return; }
+  if (!sharpness.auto || performance.now() < 30000 || DPR <= 2 || real > 0.5 || entering || intro) { sharpness.sec = sharpness.frames = 0; return; }
   sharpness.sec += real; sharpness.frames++;
-  if (sharpness.sec < 3) return;
+  if (sharpness.sec < 5) return;
   if (sharpness.frames / sharpness.sec < 50) { maxDpr = 2; resize(); }
   sharpness.sec = sharpness.frames = 0;
 }
