@@ -36,6 +36,7 @@
     head.textContent = (panel.classList.contains('closed') ? '▶' : '▼') + ' 開發模式（測試存檔）';
   };
   panel.appendChild(head);
+  if (Math.min(W, H) < 600) head.onclick(); // 手機上先收起來，才不會擋住畫面
 
   const body = document.createElement('div');
   body.className = 'body';
@@ -69,6 +70,9 @@
   function alive() {
     return !gameOver && !replaying;
   }
+
+  group('版本');
+  button('換到新版', () => { saveGame(); location.href = '../?dev=1'; });
 
   // ---------- 天氣 ----------
   // 按了馬上變，而且維持到下次按（不會自己下雨或停雨）

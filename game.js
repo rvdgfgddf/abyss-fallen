@@ -82,8 +82,9 @@ function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, maxDpr);
   // 用實際看得到的範圍（iPhone 轉向時 innerWidth 有時會慢一步才更新）
   const vv = window.visualViewport;
-  W = Math.round(vv ? vv.width : window.innerWidth);
-  H = Math.round(vv ? vv.height : window.innerHeight);
+  // 在背景分頁打開時會是 0，至少當成 1，畫面才不會出錯停住
+  W = Math.max(1, Math.round(vv ? vv.width : window.innerWidth));
+  H = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
   canvas.width = W * DPR;
   canvas.height = H * DPR;
   canvas.style.width = W + 'px';
