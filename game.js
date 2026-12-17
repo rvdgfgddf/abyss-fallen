@@ -72,6 +72,17 @@ let W = 0, H = 0, DPR = 1;
 let maxDpr = 3; // 畫面最高的細緻度（3 = 跟 iPhone 的螢幕一樣細，草和石碑才不會糊）
 let SAFE = { l: 0, r: 0, b: 0 }; // 手機瀏海、底部橫條佔掉的寬度
 
+// 色調：iPhone 的螢幕照原色顯示，看起來比較淡；很多 Android 螢幕會自己把顏色加濃
+// 所以只有照原色顯示的廣色域手機才加濃，其他維持原本的顏色
+const TONES = {
+  '原本': '',
+  '濃': 'brightness(1.08) contrast(1.1) saturate(1.3)',
+  '更濃': 'brightness(1.14) contrast(1.18) saturate(1.6)',
+};
+let tone = '原本';
+function setTone(name) { tone = name; canvas.style.filter = TONES[name]; }
+if (matchMedia('(color-gamut: p3) and (pointer: coarse)').matches) setTone('濃');
+
 // 用一個看不見的元素量出安全範圍
 const safeProbe = document.createElement('div');
 safeProbe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;'
