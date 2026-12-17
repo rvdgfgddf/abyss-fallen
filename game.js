@@ -1543,6 +1543,7 @@ function drawLightMap(lightList) {
 }
 
 function drawScene() {
+  SHARP.left = SHARP.perFrame; // 這一格還可以準備幾張圖（sharp.js）
   // 鏡頭跟著法師，爆炸時輕微震動
   const cam = toScreen(player.x, player.y);
   const zoom = viewZoom();
@@ -1968,7 +1969,7 @@ function layerBlast(p, l) {
 
 // 每層葉子以根部為支點，各自用不同的快慢搖
 // 薄霧裡看不清楚，草不用一層一層地搖，疊成一張靜止的圖就好（縮小畫面時差很多）
-const STILL_SCALE = 0.75;
+const STILL_SCALE = 2; // 跟原圖一樣細
 function stillPlant(sp) {
   if (sp.still) return sp.still;
   const all = sp.layers;
@@ -1987,7 +1988,7 @@ function drawPlant(p, s, t) {
   const calm = clamp((CONFIG.sightRange + 70 - dist(p, player)) / 70, 0, 1);
   if (calm === 0) {
     const st = stillPlant(sp);
-    ctx.drawImage(st.c, s.sx + st.x * k, s.sy + st.y * k, st.w * k, st.h * k);
+    ctx.drawImage(sized(st, k), s.sx + st.x * k, s.sy + st.y * k, st.w * k, st.h * k);
     return;
   }
   const gust = gustAt(s.sx, s.sy, t) * WIND.gust * calm;
@@ -2012,7 +2013,7 @@ function drawPlant(p, s, t) {
     const stretch = (l.part === 'f' ? 1 + nod * 0.8 + blast.by * 0.7 : 1 + nod * 0.4 - blast.by * 0.5) * (1 - blast.flat);
     ctx.save();
     ctx.transform(1, tilt, shear, stretch, 0, 0);
-    ctx.drawImage(l.c, -l.ax, -l.ay, l.w, l.h);
+    ctx.drawImage(sized(l, k), -l.ax, -l.ay, l.w, l.h);
     ctx.restore();
   }
   ctx.restore();
@@ -2040,7 +2041,7 @@ function drawProp(p, s, visible) {
     return;
   }
   if (!sp.c) return; // 圖片還沒載好
-  ctx.drawImage(sp.c, s.sx - sp.ax * k, s.sy - sp.ay * k, sp.w * k, sp.h * k);
+  ctx.drawImage(sized(sp, k), s.sx - sp.ax * k, s.sy - sp.ay * k, sp.w * k, sp.h * k);
 }
 
 // 腳底下的暗影（長影子在 shadow.js）

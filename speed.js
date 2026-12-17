@@ -129,13 +129,13 @@ function compareQuality() {
     world = buildWorld(MAP_SIZE, 828202760);
     monsters = []; explored.fill(1); exploredDirty = true; shake = 0; backlog = 0;
     Object.assign(rain, { amount: 0, wet: 0, flash: 0 });
-    userZoom = 0.8;
+    userZoom = myZoom;
     const mid = { x: MAP_SIZE / 2, y: MAP_SIZE / 2 };
     const stone = world.graves.slice().sort((a, b) => dist(a, mid) - dist(b, mid))[0];
     player.x = stone.x - 10; player.y = stone.y + 70;
-    for (const quality of ['low', 'high']) {
-      ctx.imageSmoothingQuality = quality;
-      realDraw(); realDraw();
+    for (const sharp of [false, true]) {
+      SHARP.on = sharp;
+      for (let i = 0; i < 20; i++) realDraw(); // 多畫幾次，等圖準備好
       const s = toScreen(stone.x, stone.y), x = camT.ox + s.sx * camT.s - cw / 2, y = camT.oy + s.sy * camT.s - ch * 0.8;
       const c = document.createElement('canvas');
       c.width = cw * 3; c.height = ch * 3;
@@ -148,7 +148,7 @@ function compareQuality() {
         if (i % (c.width * 4)) edge += Math.abs(d[i + 1] - d[i - 3]);
       }
       const n = d.length / 4;
-      lines.push(`${quality === 'low' ? '上：現在的畫法' : '下：高品質縮放'}　顏色 ${sum.map(v => (v / n).toFixed(1)).join(', ')}　清晰 ${(edge / n).toFixed(2)}`);
+      lines.push(`${sharp ? '下：新的縮圖' : '上：舊的縮圖'}　顏色 ${sum.map(v => (v / n).toFixed(1)).join(', ')}　清晰 ${(edge / n).toFixed(2)}`);
       shots.push(c);
     }
   } finally {
