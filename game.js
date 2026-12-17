@@ -795,7 +795,9 @@ function showAwayReport(awaySec, gained, capped, levelBefore) {
 // 開發者模式用另一個存檔，測試不會動到正式的角色
 const SAVE_KEY = DEV_MODE ? 'abyss-fallen-dev-save' : 'abyss-fallen-save';
 
+let saving = true; // 畫質比較時會借用遊戲畫面，那時候不能存檔
 function saveGame() {
+  if (!saving) return;
   if (replaying) return; // 回放中顯示的是過去的畫面，不能存（死亡時已經存好了）
   if (entering && !gameOver) return; // 離開的時間還沒補完就關掉：保留原本的存檔，下次再補
   const data = {

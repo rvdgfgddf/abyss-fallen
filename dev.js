@@ -118,6 +118,7 @@
       if (!SPEED_TEST.running) panel.style.visibility = '';
     });
   });
+  button('畫質比較', () => { if (alive()) compareQuality(); });
   button('換到舊版', () => { saveGame(); location.href = 'v18/?dev=1'; });
 
   // ---------- 天氣 ----------

@@ -109,3 +109,68 @@ async function runSpeedTest(show) {
   show(lines.join('\n') + '\n\n請截圖給我。點一下關閉', true);
   return lines;
 }
+
+// =====================================================
+//  畫質比較：每支手機都畫同一張地圖的同一塊石碑，放大來看，並列出顏色和清晰度的數字
+//  兩支手機的數字一樣，但看起來不同 → 是螢幕的顯色不同；數字不一樣 → 是瀏覽器畫得不同
+// =====================================================
+function compareQuality() {
+  saveGame();
+  const myZoom = viewZoom();
+  saving = false; tick = () => {}; updateRain = () => {}; // 畫面停住，也不存檔；關掉時整頁重新整理
+  sharpness.auto = false;
+  const realDraw = draw, random = Math.random, clock = performance.now;
+  draw = () => {};
+  Math.random = () => 0.5;
+  performance.now = () => 100000; // 草停在同一個姿勢
+  const dpr = DPR, lines = [], shots = [], cw = 120, ch = 84;
+  try {
+    reset();
+    world = buildWorld(MAP_SIZE, 828202760);
+    monsters = []; explored.fill(1); exploredDirty = true; shake = 0; backlog = 0;
+    Object.assign(rain, { amount: 0, wet: 0, flash: 0 });
+    userZoom = 0.8;
+    const mid = { x: MAP_SIZE / 2, y: MAP_SIZE / 2 };
+    const stone = world.graves.slice().sort((a, b) => dist(a, mid) - dist(b, mid))[0];
+    player.x = stone.x - 10; player.y = stone.y + 70;
+    for (const quality of ['low', 'high']) {
+      ctx.imageSmoothingQuality = quality;
+      realDraw(); realDraw();
+      const s = toScreen(stone.x, stone.y), x = camT.ox + s.sx * camT.s - cw / 2, y = camT.oy + s.sy * camT.s - ch * 0.8;
+      const c = document.createElement('canvas');
+      c.width = cw * 3; c.height = ch * 3;
+      const g = c.getContext('2d');
+      g.drawImage(canvas, x * dpr, y * dpr, cw * dpr, ch * dpr, 0, 0, c.width, c.height);
+      const d = g.getImageData(0, 0, c.width, c.height).data, sum = [0, 0, 0];
+      let edge = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        for (let j = 0; j < 3; j++) sum[j] += d[i + j];
+        if (i % (c.width * 4)) edge += Math.abs(d[i + 1] - d[i - 3]);
+      }
+      const n = d.length / 4;
+      lines.push(`${quality === 'low' ? '上：現在的畫法' : '下：高品質縮放'}　顏色 ${sum.map(v => (v / n).toFixed(1)).join(', ')}　清晰 ${(edge / n).toFixed(2)}`);
+      shots.push(c);
+    }
+  } finally {
+    Math.random = random; performance.now = clock;
+  }
+  const swatches = ['#6a7a3a', '#8a5a30', '#4a5468', '#c87830', '#a01010', '#1c3fb0'];
+  const wide = matchMedia('(color-gamut: p3)').matches;
+  const box = document.createElement('div');
+  box.id = 'quality';
+  box.style.cssText = 'position:fixed;inset:0;z-index:20;background:#000;color:#f0dcb0;overflow:auto;box-sizing:border-box;'
+    + 'padding:calc(6px + var(--safe-t)) calc(6px + var(--safe-r)) calc(6px + var(--safe-b)) calc(6px + var(--safe-l));font:13px/1.5 "PingFang TC","Microsoft JhengHei",sans-serif';
+  for (const c of shots) { c.style.cssText = 'position:static;display:block;width:100%;max-width:480px;margin-bottom:6px'; box.appendChild(c); }
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;height:34px;max-width:480px';
+  for (const color of swatches) { const i = document.createElement('i'); i.style.cssText = `flex:1;background:${color}`; row.appendChild(i); }
+  box.appendChild(row);
+  const text = document.createElement('div');
+  text.style.whiteSpace = 'pre-wrap';
+  text.textContent = `${lines.join('\n')}\n你平常的縮放 ${myZoom.toFixed(2)}　細緻度 ${dpr}（手機 ${window.devicePixelRatio}）　廣色域 ${wide ? '有' : '沒有'}\n請截圖給我。點一下關閉`;
+  box.appendChild(text);
+  box.addEventListener('pointerdown', e => e.stopPropagation());
+  box.onclick = () => location.reload();
+  document.body.appendChild(box);
+  return lines;
+}
