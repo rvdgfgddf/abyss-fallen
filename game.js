@@ -997,16 +997,28 @@ function hideHud(hide) {
   document.body.classList.toggle('falling', hide);
 }
 
-// 手機跑不動最高的細緻度，就自動降到 2 倍（連續 5 秒平均不到 50 張才降；剛打開的 30 秒還在載圖，不算）
-// 從背景切回來也重新等 30 秒（iPhone 切回來時常常先卡幾秒），清晰圖還在載入時也不算
-const sharpness = { auto: true, sec: 0, frames: 0, since: 0 };
+// 手機跑不動最高的細緻度，就自動降到 2 倍；降下來之後順了一陣子，再試著升回 3 倍
+// 每 5 秒算一次平均：不到 50 張就降。降下來後連續 1 分鐘都有 55 張以上就升回去；
+// 升回去 1 分鐘內又卡，下次就等兩倍久再試（最多 10 分鐘），才不會一直切來切去
+// 剛打開、從背景切回來的 30 秒（iPhone 切回來時常常先卡幾秒），還有清晰圖還在載入時都不算
+const sharpness = { auto: true, sec: 0, frames: 0, since: 0, smooth: 0, wait: 60, triedAt: -1e9 };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) sharpness.since = performance.now(); });
 function watchSpeed(real) {
-  if (!sharpness.auto || performance.now() - sharpness.since < 30000 || DPR <= 2 || real > 0.5 || entering || intro
+  if (!sharpness.auto || (window.devicePixelRatio || 1) <= 2 || performance.now() - sharpness.since < 30000 || real > 0.5 || entering || intro
     || (SHARP.on && SHARP.done < SHARP.total)) { sharpness.sec = sharpness.frames = 0; return; }
   sharpness.sec += real; sharpness.frames++;
   if (sharpness.sec < 5) return;
-  if (sharpness.frames / sharpness.sec < 50) { maxDpr = 2; resize(); }
+  const fps = sharpness.frames / sharpness.sec, now = performance.now();
+  if (maxDpr > 2) {
+    if (fps < 50) {
+      sharpness.wait = now - sharpness.triedAt < 60000 ? Math.min(600, sharpness.wait * 2) : 60;
+      sharpness.smooth = 0;
+      maxDpr = 2; resize();
+    }
+  } else {
+    sharpness.smooth = fps >= 55 ? sharpness.smooth + sharpness.sec : 0;
+    if (sharpness.smooth >= sharpness.wait) { sharpness.smooth = 0; sharpness.triedAt = now; maxDpr = 3; resize(); }
+  }
   sharpness.sec = sharpness.frames = 0;
 }
 

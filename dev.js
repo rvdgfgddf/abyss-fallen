@@ -77,10 +77,9 @@
   // ---------- 順不順 ----------
   // 一邊看左上角的 FPS，一邊把畫面一層一層關掉，找出哪一層讓手機變慢（重新整理就全部恢復）
   group('順不順（點一下開、關）');
-  button('FPS：開', b => {
-    const box = document.getElementById('fps'), show = box.style.display === 'none';
-    box.style.display = show ? '' : 'none';
-    b.textContent = show ? 'FPS：開' : 'FPS：關';
+  const fpsShown = () => document.getElementById('fps').style.display !== 'none';
+  button(() => fpsShown() ? 'FPS：開' : 'FPS：關', () => {
+    document.getElementById('fps').style.display = fpsShown() ? 'none' : '';
   });
   button('傷害數字：關', b => {
     DEV.damageText = !DEV.damageText;
