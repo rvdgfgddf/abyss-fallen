@@ -121,7 +121,7 @@ function toScreen(x, y) {
 const MAP_SIZE = CONFIG.mapTiles * CONFIG.tile;
 // 場景（泥土地、草叢、墓碑）在 world.js 裡產生
 let world = null;         // 現在的地圖，每次 reset() 都會隨機產生一張新的
-const GROUND = { tiles: true, tile: null, edge: 4 }; // tiles：true = 一塊一塊貼上去（iPhone 快很多），false = 舊的重複花紋
+const GROUND = { tiles: true, tile: null, edge: 4, hd: null }; // tiles：true = 一塊一塊貼上去（iPhone 快很多），false = 舊的重複花紋
 let groundPattern = null; // 舊畫法才用到
 
 // 從 (ax, ay) 到 (bx, by) 的直線上，最先擋住的墓碑（沒有就回傳 null）
@@ -1543,7 +1543,7 @@ function drawLightMap(lightList) {
 }
 
 function drawScene() {
-  SHARP.left = SHARP.perFrame; // 這一格還可以準備幾張圖（sharp.js）
+  sharpFrame(); // 準備清晰的圖片（sharp.js）
   // 鏡頭跟著法師，爆炸時輕微震動
   const cam = toScreen(player.x, player.y);
   const zoom = viewZoom();
@@ -1857,20 +1857,22 @@ function drawGround(x0, y0, x1, y1, cam, zoom) {
     ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
     return;
   }
-  const n = tex.width, E = GROUND.edge;
-  if (!GROUND.tile) { // 四周多接一點點隔壁的圖，塊跟塊重疊，才不會看到接縫
+  // 拉近看的時候用清晰版：切成四塊，每塊是半張地面（sharp.js）
+  const hd = SHARP.on && zoom * DPR > 2.2 ? GROUND.hd : null;
+  const E = GROUND.edge, n = hd ? hd[0].width - E * 2 : tex.width, size = hd ? scale * tex.width / 2 / n : scale;
+  if (!hd && !GROUND.tile) { // 四周多接一點點隔壁的圖，塊跟塊重疊，才不會看到接縫
     const c = GROUND.tile = document.createElement('canvas'), g = c.getContext('2d');
     c.width = c.height = n + E * 2;
     for (const dx of [-n, 0, n]) for (const dy of [-n, 0, n]) g.drawImage(tex, E + dx, E + dy);
   }
-  const T = n * scale, e = E * scale; // 一塊在地圖上多大
+  const T = n * size, e = E * size; // 一塊在地圖上多大
   for (let j = Math.floor(y0 / T); j * T < y1; j++) {
     for (let i = Math.floor(x0 / T); i * T < x1; i++) {
       const mid = toScreen((i + 0.5) * T, (j + 0.5) * T);
       if (Math.abs(mid.sx - cam.sx) > W / 2 / zoom + T + 40 || Math.abs(mid.sy - cam.sy) > H / 2 / zoom + T / 2 + 40) continue;
       // 只貼看得到的部分，也不超出地圖
       const l = Math.max(x0, i * T - e), t = Math.max(y0, j * T - e), r = Math.min(x1, (i + 1) * T + e), b = Math.min(y1, (j + 1) * T + e);
-      ctx.drawImage(GROUND.tile, (l - i * T) / scale + E, (t - j * T) / scale + E, (r - l) / scale, (b - t) / scale, l, t, r - l, b - t);
+      ctx.drawImage(hd ? hd[(j & 1) * 2 + (i & 1)] : GROUND.tile, (l - i * T) / size + E, (t - j * T) / size + E, (r - l) / size, (b - t) / size, l, t, r - l, b - t);
     }
   }
 }
@@ -1969,10 +1971,10 @@ function layerBlast(p, l) {
 
 // 每層葉子以根部為支點，各自用不同的快慢搖
 // 薄霧裡看不清楚，草不用一層一層地搖，疊成一張靜止的圖就好（縮小畫面時差很多）
-const STILL_SCALE = 2; // 跟原圖一樣細
 function stillPlant(sp) {
-  if (sp.still) return sp.still;
-  const all = sp.layers;
+  const all = finePlant(sp), key = all === sp.layers ? 'still' : 'stillHd';
+  if (sp[key]) return sp[key];
+  const STILL_SCALE = key === 'still' ? 2 : 4; // 跟原圖一樣細
   const x = Math.min(...all.map(l => -l.ax)), y = Math.min(...all.map(l => -l.ay));
   const w = Math.max(...all.map(l => l.w - l.ax)) - x, h = Math.max(...all.map(l => l.h - l.ay)) - y;
   const c = document.createElement('canvas');
@@ -1980,7 +1982,7 @@ function stillPlant(sp) {
   const g = c.getContext('2d');
   g.scale(STILL_SCALE, STILL_SCALE);
   for (const l of all) g.drawImage(l.c, -l.ax - x, -l.ay - y, l.w, l.h);
-  return sp.still = { c, x, y, w: c.width / STILL_SCALE, h: c.height / STILL_SCALE };
+  return sp[key] = { c, x, y, w: c.width / STILL_SCALE, h: c.height / STILL_SCALE };
 }
 function drawPlant(p, s, t) {
   const sp = p.spr, k = p.scale;
@@ -1999,8 +2001,9 @@ function drawPlant(p, s, t) {
   ctx.save();
   ctx.translate(s.sx, s.sy);
   ctx.scale(k, k);
-  for (let i = 0; i < sp.layers.length; i++) {
-    const l = sp.layers[i];
+  const layers = finePlant(sp);
+  for (let i = 0; i < layers.length; i++) {
+    const l = layers[i];
     const blast = hit ? layerBlast(p, l) : NO_BLAST;
     const osc = Math.sin(t * (1.45 + i * 0.23) + seed + i * 1.9) * 0.75
       + Math.sin(t * (3.7 + i * 0.5) + seed * 1.7 + i) * 0.25 * (0.4 + gust);
@@ -2041,7 +2044,8 @@ function drawProp(p, s, visible) {
     return;
   }
   if (!sp.c) return; // 圖片還沒載好
-  ctx.drawImage(sized(sp, k), s.sx - sp.ax * k, s.sy - sp.ay * k, sp.w * k, sp.h * k);
+  const a = fine(sp);
+  ctx.drawImage(sized(a, k), s.sx - a.ax * k, s.sy - a.ay * k, a.w * k, a.h * k);
 }
 
 // 腳底下的暗影（長影子在 shadow.js）

@@ -69,18 +69,30 @@ if (/\bLine\//i.test(navigator.userAgent) && !new URLSearchParams(location.searc
 }
 </script>
 <!-- 每次更新程式就把 v 加 1，瀏覽器才不會新舊混用 -->
-<script src="world.js?v=90"></script>
-<script src="water.js?v=90"></script>
-<script src="rain.js?v=90"></script>
-<script src="sound.js?v=90"></script>
-<script src="skeleton.js?v=90"></script>
-<script src="bones.js?v=90"></script>
-<script src="shadow.js?v=90"></script>
-<script src="sharp.js?v=90"></script>
-<script src="game.js?v=90"></script>
-<script src="equipment.js?v=90"></script>
-<script src="speed.js?v=90"></script>
-<script src="fps.js?v=90"></script>
-<script src="dev.js?v=90"></script>
+<script>
+// 網路斷一下、有程式沒載到：等一秒自動重新整理，最多三次
+let scriptFailed = false;
+addEventListener('error', e => {
+  if (!e.target || e.target.tagName !== 'SCRIPT') return;
+  scriptFailed = true;
+  let n = 3;
+  try { n = +sessionStorage.getItem('abyss-fallen-retry') || 0; sessionStorage.setItem('abyss-fallen-retry', n + 1); } catch (err) { /* 記不住次數就不要重試 */ }
+  if (n < 3) setTimeout(() => location.reload(), 1000);
+}, true);
+addEventListener('load', () => { if (!scriptFailed) try { sessionStorage.removeItem('abyss-fallen-retry'); } catch (err) { /* 沒關係 */ } });
+</script>
+<script src="world.js?v=93"></script>
+<script src="water.js?v=93"></script>
+<script src="rain.js?v=93"></script>
+<script src="sound.js?v=93"></script>
+<script src="skeleton.js?v=93"></script>
+<script src="bones.js?v=93"></script>
+<script src="shadow.js?v=93"></script>
+<script src="sharp.js?v=93"></script>
+<script src="game.js?v=93"></script>
+<script src="equipment.js?v=93"></script>
+<script src="speed.js?v=93"></script>
+<script src="fps.js?v=93"></script>
+<script src="dev.js?v=93"></script>
 </body>
 </html>

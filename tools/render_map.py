@@ -448,7 +448,7 @@ def shoot(sc, name, w, h, ax, ay, res):
     o.pixels.foreach_set(cut.ravel()); o.filepath_raw = sc.render.filepath; o.file_format = 'PNG'; o.save()
     # 圖片的像素是由下往上數，所以上緣 = 總高 - y1
     mf = os.path.join(OUT, 'manifest.json'); data = json.load(open(mf)) if os.path.exists(mf) else {}
-    data[name] = [cw // res, ch // res, round(ax - x0 / res), round(ay - (h * res - y1) / res)]
+    data[name] = [int(v) if v == int(v) else v for v in (cw / res, ch / res, ax - x0 / res, ay - (h * res - y1) / res)]
     json.dump(data, open(mf, 'w'))
 
 
