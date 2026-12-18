@@ -1,5 +1,5 @@
 // =====================================================
-//  裝備欄和背包（目前只有空格子，還沒有任何裝備）
+//  裝備欄和背包：點背包裡的東西就穿上，點身上的東西就脫下放回背包
 //  上面：十個部位，格子大小依部位不同；下面：10 × 4 的背包
 //  打開時遊戲照常進行，法師會繼續打怪
 // =====================================================
@@ -48,6 +48,13 @@
     #equip .bagTitle { margin: 10px 0 6px; font-size: 14px; letter-spacing: 4px; color: #a88c5c; text-shadow: 0 -1px 0 #000, 0 1px 0 rgba(255,225,170,0.15); }
     #equip .bag { display: grid; grid-template-columns: repeat(${BAG_COLS}, var(--u)); grid-template-rows: repeat(${BAG_ROWS}, var(--u));
       width: max-content; }
+    #equip .bag { position: relative; }
+    /* 物品：圖示放在格子裡，滑過去有淡淡的光 */
+    #equip .item { position: absolute; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+    #equip .item img { max-width: 90%; max-height: 92%; filter: drop-shadow(0 2px 2px #000); pointer-events: none; }
+    #equip .item:hover { background: radial-gradient(rgba(190,140,70,0.22), rgba(190,140,70,0) 70%); }
+    #equip .cell.full svg, #equip .cell.full span { visibility: hidden; }
+    #equip .cell .item { inset: 0; }
     /* 寬螢幕：靠右邊，不要擋住法師 */
     @media (min-width: 700px) { #equip { left: auto; right: calc(16px + var(--safe-r)); transform: translateY(-50%); } }
     /* 手機橫向（很矮）：裝備在左、背包在右，格子才夠大 */
@@ -236,10 +243,83 @@
   }
   window.addEventListener('resize', paint);
 
-  const toggle = show => { panel.hidden = !show; paint(); };
+  // ---------- 物品：背包和身上 ----------
+  const bagEl = panel.querySelector('.bag');
+  const bagCells = (id, at) => { const [w, h] = ITEMS[id].size, out = []; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out.push(at + y * BAG_COLS + x); return out; };
+  const fits = (id, at) => {
+    const [w, h] = ITEMS[id].size, x = at % BAG_COLS, y = Math.floor(at / BAG_COLS);
+    if (x + w > BAG_COLS || y + h > BAG_ROWS) return false;
+    const used = new Set(gear.bag.flatMap(b => bagCells(b.id, b.at)));
+    return bagCells(id, at).every(c => !used.has(c));
+  };
+  const freeSpot = id => { for (let at = 0; at < BAG_COLS * BAG_ROWS; at++) if (fits(id, at)) return at; return -1; };
+  function itemEl(id, click) {
+    const el = document.createElement('div');
+    el.className = 'item';
+    el.title = ITEMS[id].name;
+    el.innerHTML = `<img src="assets/items/${id}.webp" alt="${ITEMS[id].name}">`;
+    el.onclick = click;
+    return el;
+  }
+  function showItems() {
+    for (const el of panel.querySelectorAll('.item')) el.remove();
+    for (const b of gear.bag) {
+      const [w, h] = ITEMS[b.id].size, el = itemEl(b.id, () => wear(b));
+      Object.assign(el.style, { left: u(b.at % BAG_COLS), top: u(Math.floor(b.at / BAG_COLS)), width: u(w), height: u(h) });
+      bagEl.appendChild(el);
+    }
+    for (const cell of panel.querySelectorAll('.cell')) {
+      const id = gear.worn[cell.dataset.slot];
+      cell.classList.toggle('full', !!id);
+      if (id) cell.appendChild(itemEl(id, () => takeOff(cell.dataset.slot)));
+    }
+  }
+  // 穿上：從背包拿出來；那個部位原本有東西，就換回背包
+  function wear(b) {
+    const slot = ITEMS[b.id].slot, old = gear.worn[slot], bag = gear.bag;
+    gear.bag = bag.filter(x => x !== b);
+    if (old) {
+      const at = fits(old, b.at) ? b.at : freeSpot(old);
+      if (at < 0) { gear.bag = bag; return; } // 換下來的放不回背包：不換
+      gear.bag.push({ id: old, at });
+    }
+    gear.worn[slot] = b.id;
+    loadGearArt(b.id);
+    changed();
+  }
+  // 脫下：放回背包空的地方（背包滿了就脫不下來）
+  function takeOff(slot) {
+    const id = gear.worn[slot], at = freeSpot(id);
+    if (at < 0) return;
+    delete gear.worn[slot];
+    gear.bag.push({ id, at });
+    changed();
+  }
+  function changed() {
+    showItems();
+    saveGame();
+    // 剛打開遊戲、還在補算離開時間時不會存檔：至少把裝備寫進原本的存檔
+    try {
+      const data = JSON.parse(localStorage.getItem(SAVE_KEY));
+      if (data) { data.gear = gear; localStorage.setItem(SAVE_KEY, JSON.stringify(data)); }
+    } catch (e) { /* 存不了就算了 */ }
+  }
+  showItems();
+
+  const toggle = show => { panel.hidden = !show; paint(); if (show) showItems(); };
   openButton.onclick = () => toggle(panel.hidden);
   panel.querySelector('.close').onclick = () => toggle(false);
   window.addEventListener('keydown', e => { if (e.key === 'Escape') toggle(false); });
+  // 點裝備欄以外的地方也會關掉（點裝備欄裡面不會，因為裡面的點擊不會傳出來）
+  let closedAt = -1e9;
+  window.addEventListener('pointerdown', () => { if (!panel.hidden) { toggle(false); closedAt = performance.now(); } });
+  // 點畫面中間的法師也能打開裝備欄（點一下就好，拖動或兩指縮放不算）
+  canvas.addEventListener('click', e => {
+    if (!panel.hidden || performance.now() - closedAt < 500 || entering || fallPaused() || replaying || gameOver) return; // 剛剛那一下是用來關掉的，就不要又打開
+    const q = toScreen(player.x, player.y), s = camT.s;
+    const dx = e.clientX - (q.sx * s + camT.ox), dy = e.clientY - (q.sy * s + camT.oy); // 法師腳底到點的地方
+    if (Math.abs(dx) < 24 * s && dy > -92 * s && dy < 10 * s) toggle(true);
+  });
   // 點裝備欄不要觸發遊戲的「點一下重來 / 跳過回放」
   for (const el of [openButton, panel]) el.addEventListener('pointerdown', e => e.stopPropagation());
 })();

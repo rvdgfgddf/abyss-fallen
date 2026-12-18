@@ -19,7 +19,7 @@ const BONES = {
   ageSteps: 9,   // 整個過程分成幾種顏色，越多越滑順（要是「階段數 - 1」的倍數）
   ageVary: 2,    // 每堆變舊的快慢不同：最快 2 倍、最慢一半，同一區才會新舊混雜
   repaint: 15,   // 同一塊地最快幾秒換一次顏色
-  landed: 0.45, // 散開後幾秒整個人垮到地上（揚起灰塵）
+  landed: 0.45, // 圖還沒載好時，當作散開後幾秒垮到地上（載好後照每張圖真正落地的那一格）
 };
 // 散法：0 = 失去力量往下垮，1 = 被炸飛
 // （炸飛有兩種：胸口被炸開、整個上半身炸散，輪流分配在 8 個方向，圖檔才不會太大）
@@ -50,7 +50,10 @@ function breakMonster(m) {
 
 function dropBones(x, y, dir, kind, flip) { // flip = 1：圖左右翻面
   recordEvent(['bones', x, y, dir, kind, flip]);
-  bones.push({ x, y, dir, kind, flip, age: 0, speed: rand(0.88, 1.12) }); // 每隻散開的快慢差一點點
+  const b = { x, y, dir, kind, flip, age: 0, speed: rand(0.88, 1.12), land: boneLandTime(dir, kind) }; // 每隻散開的快慢差一點點
+  bones.push(b);
+  // 骨頭碎裂、在空中互相碰撞的聲音：打死馬上響，全部落地後一下就收掉（之後頭骨滾動不出聲）
+  playSound('bones', x, y, SOUND.bones, b.land / b.speed + SOUND.bonesTail);
   lowerPlantsAt(x, y);
   // 碎骨屑往外彈，加一點骨粉
   for (let i = 0; i < 9; i++) {
@@ -59,6 +62,15 @@ function dropBones(x, y, dir, kind, flip) { // flip = 1：圖左右翻面
     });
   }
   emitDust(x, y, 3, 26);
+}
+
+// 這張圖的骨頭哪一格最貼近地面（= 整個垮到地上的那一刻，秒）
+function boneLandTime(dir, kind) {
+  const fall = BONES_ART.cells[dir] && BONES_ART.cells[dir][kind] && BONES_ART.cells[dir][kind].fall;
+  if (!fall) return BONES.landed;
+  let low = 0;
+  for (let i = 1; i < fall.length; i++) if (fall[i][5] < fall[low][5]) low = i;
+  return low / 30;
 }
 
 function emitDust(x, y, n, z) {
@@ -73,7 +85,7 @@ function updateBones(dt) {
   for (const b of bones) {
     const before = b.age;
     b.age += dt * b.speed;
-    if (before < BONES.landed && b.age >= BONES.landed) emitDust(b.x, b.y, 5, 4);
+    if (before < b.land && b.age >= b.land) emitDust(b.x, b.y, 5, 4); // 垮到地上：揚起灰塵
   }
   if (replaying || gameOver) return; // 回放只是重播，不能再多留一份在地上
   bones = bones.filter(b => {

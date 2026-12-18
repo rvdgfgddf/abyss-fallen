@@ -21,6 +21,8 @@
     #speed { position: fixed; z-index: 11; left: calc(10px + var(--safe-l)); top: calc(10px + var(--safe-t)); padding: 8px 12px;
       font: 14px/1.5 "Microsoft JhengHei", "PingFang TC", sans-serif; color: #f0dcb0; background: rgba(20,12,10,0.95); border: 1px solid #b0402a; white-space: pre-wrap; }
     #speed.full { right: calc(10px + var(--safe-r)); max-width: 420px; max-height: 88vh; overflow-y: auto; box-sizing: border-box; }
+    #dev .mix { display: flex; align-items: center; justify-content: space-between; margin: 2px 0; font-size: 12px; }
+    #dev .mix input { width: 110px; accent-color: #b0402a; }
     #dev button.on { background: #7a2418; border-color: #d0583a; color: #fff; }
   `;
   document.head.appendChild(style);
@@ -152,6 +154,44 @@
     sound.boom = names[(names.indexOf(sound.boom) + 1) % names.length];
     if (sound.ctx) loadSounds(sound.boom);
   });
+
+  button(() => '試聽踩水聲（隨機一個）', () => { if (sound.ctx) playSound('wade', player.x, player.y, SOUND.wade); });
+  button(() => '試聽掉金幣', () => { if (sound.ctx) playSound('gold', player.x, player.y, SOUND.gold); });
+
+  // ---------- 角色 ----------
+  group('角色');
+  // 腳底接觸陰影：拉了馬上看得到（重新整理會回到預設，調好的數字告訴 Claude 寫進遊戲）
+  for (const [key, name, max] of [['dark', '角色壓暗', 0.8], ['fog', '角色霧色', 0.6], ['feet', '腳邊變暗', 0.8], ['fire', '火光照在身上', 2], ['fireR', '火光照多遠', 2.5]]) {
+    const row = document.createElement('label'), text = document.createElement('span'), r = document.createElement('input');
+    row.className = 'mix';
+    r.type = 'range'; r.min = 0; r.max = max; r.step = 0.01; r.value = GRADE[key];
+    const show = () => { text.textContent = name + ' ' + (+GRADE[key].toFixed(2)); };
+    show();
+    r.oninput = () => { GRADE[key] = +r.value; show(); };
+    row.append(text, r);
+    body.appendChild(row);
+  }
+  for (const [key, name, max] of [['alpha', '腳底陰影濃度', 1], ['size', '腳底陰影大小', 24], ['stride', '跨步拉長', 1.5], ['feet', '腳下加深', 1]]) {
+    const row = document.createElement('label'), text = document.createElement('span'), r = document.createElement('input');
+    row.className = 'mix';
+    r.type = 'range'; r.min = 0; r.max = max; r.step = max / 100; r.value = CONTACT[key];
+    const show = () => { text.textContent = name + ' ' + (+CONTACT[key].toFixed(2)); };
+    show();
+    r.oninput = () => { CONTACT[key] = +r.value; show(); };
+    row.append(text, r);
+    body.appendChild(row);
+  }
+
+  for (const [obj, key, name, max] of [[STEP_DUST, 'n', '每步灰塵數', 8], [STEP_DUST, 'size', '腳步灰塵大小', 24], [STEP_DUST, 'alpha', '腳步灰塵濃度', 1.5], [STEP_DUST, 'life', '腳步灰塵多久淡掉', 3], [STEP_DUST, 'chance', '每步揚塵機會', 1], [CAMERA, 'lag', '鏡頭跟隨延遲', 0.8]]) {
+    const row = document.createElement('label'), text = document.createElement('span'), r = document.createElement('input');
+    row.className = 'mix';
+    r.type = 'range'; r.min = 0; r.max = max; r.step = key === 'n' ? 1 : max / 100; r.value = obj[key];
+    const show = () => { text.textContent = name + ' ' + (+obj[key].toFixed(2)); };
+    show();
+    r.oninput = () => { obj[key] = +r.value; show(); };
+    row.append(text, r);
+    body.appendChild(row);
+  }
 
   // ---------- 生死 ----------
   group('生死');

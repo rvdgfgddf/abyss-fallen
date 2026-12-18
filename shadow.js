@@ -70,7 +70,11 @@ function drawCastShadows(cam, zoom, lightList) {
     }
   }
   if (player.hp > 0 && !player.jump) {
-    leanShadow(player.x, player.y, 1, c => {
+    if (mageArt.ready && mageArt.shadowReady) {
+      const s = toScreen(player.x, player.y), d = player.dir || 0;
+      drawMageShadow(g, d, player.frame ?? MAGE.walkFrames, s.sx, s.sy);
+      drawGearShadows(g, d, player.frame ?? MAGE.walkFrames, s.sx, s.sy);
+    } else leanShadow(player.x, player.y, 1, c => {
       if (mageArt.ready) { const d = player.dir || 0; drawMageCell(c, mageArt.sil[d], d, player.frame ?? MAGE.walkFrames, 0, 0); return; }
       c.beginPath();
       c.moveTo(-12, 0); c.lineTo(12, 0); c.lineTo(7, -30); c.lineTo(-7, -30); c.closePath();

@@ -7,7 +7,13 @@ const SOUND = {
   cast: 0.28,         // 發射的音量：只是陪襯，要比爆炸小很多
   castHigh: 3800,     // 發射聲高於這個頻率的尖銳部分會變柔
   boom: 0.8,          // 爆炸的音量
-  step: 0.16,         // 法師腳步聲的音量：赤腳踩土，輕輕的
+  step: 0.13,         // 法師腳步聲的音量：赤腳踩土，輕輕的
+  stepFar: 0.5,       // 腳步聽起來多遠（0 = 貼在耳邊像第一人稱，1 = 很遠）：鏡頭在高處往下看，要有點距離
+  bonesTail: 0.12,   // 骨頭全部落地後，聲音再留幾秒就收掉
+  wade: 0.2,          // 踩到水窪的腳步聲（取代一般腳步）
+  gold: 0.6,          // 怪物掉金幣的聲音（每次都一樣）
+  goldFar: 0.3,       // 掉金幣在遠處時，只照一般聲音的幾成變小、變悶（0 = 遠近一樣大，1 = 跟其他聲音一樣）：遠處掉錢也要聽得到
+  bones: 0.85,        // 骷髏死掉、骨頭垮下來的音量（骷髏大多在遠處死，要大一點才聽得清楚）
   music: 0.5,         // 背景音樂的音量
   rain: 0.15,         // 雨最大時的音量
   near: 70,           // 這個距離內是最大聲、最飽滿
@@ -21,13 +27,15 @@ const SOUND = {
   gap: 0.07,          // 同一種聲音最短間隔（秒）
 };
 // 同一種爆炸的不同版本：輪流播，耳朵才不會累
-const SOUND_SETS = { boom1: ['boom1', 'boom1b', 'boom1c', 'boom1d', 'boom1e', 'boom1f'], step: ['step1', 'step2', 'step3', 'step4'] };
+const SOUND_SETS = { boom1: ['boom1', 'boom1b', 'boom1c', 'boom1d', 'boom1e', 'boom1f'], step: ['step1', 'step2', 'step3', 'step4'],
+  wade: ['wade1', 'wade2', 'wade3', 'wade4', 'wade5', 'wade6', 'wade7', 'wade8'], // 踩水：兩段真實錄音剪出來的單步
+  bones: ['bones1', 'bones2', 'bones3', 'bones4', 'bones5', 'bones6', 'bones7', 'bones8'] }; // 骷髏死掉：四種垮法，各兩個版本
 const SOUND_KEY = 'abyss-fallen-sound';
 const sound = { on: true, ctx: null, out: null, files: {}, buffers: {}, last: {}, music: null, rain: null, decks: {}, lastOf: {}, tired: 0, tiredAt: 0, boom: 'boom1' };
 try { sound.on = localStorage.getItem(SOUND_KEY) !== 'off'; } catch (e) { /* 讀不到就用預設：開 */ }
 
 // 聲音檔自己的版本號：換了聲音檔才加 1，手機才會重新下載（不跟著程式的版本走，免得每次更新都重載 2 MB）
-const SOUND_VERSION = '?s=1';
+const SOUND_VERSION = '?s=5';
 function loadSound(name) {
   if (sound.files[name]) return;
   sound.files[name] = fetch('assets/sound/' + name + '.mp3' + SOUND_VERSION)
@@ -123,6 +131,9 @@ function unlockSound() {
     loadSound('cast');
     loadSounds(sound.boom);
     loadSounds('step');
+    loadSounds('bones');
+    loadSounds('wade');
+    loadSound('gold'); // 掉金幣：固定這一聲（CC0 真實錄音剪的，兩三枚落地）
     loadSound(MUSIC.name);
   }
   if (sound.ctx.state === 'running') return;
@@ -143,7 +154,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // 在地圖的 (x, y) 發出聲音：離法師越遠越小聲，左右也聽得出來
-function playSound(name, x, y, volume) {
+function playSound(name, x, y, volume, end) { // end = 幾秒後收掉（不填就整段播完）
   const c = sound.ctx;
   const set = SOUND_SETS[name];
   if (!sound.on || !c || c.state !== 'running' || !(sound.buffers[name] || set && set.some(n => sound.buffers[n]))) return;
@@ -151,15 +162,15 @@ function playSound(name, x, y, volume) {
   if (c.currentTime - (sound.last[name] || -1) < SOUND.gap) return;
   sound.last[name] = c.currentTime;
   const dx = x - player.x, dy = y - player.y, d = Math.hypot(dx, dy);
-  const k = Math.max(0, Math.min(1, (d - SOUND.near) / (SOUND.far - SOUND.near))); // 0 = 近，1 = 遠
+  const k = name === 'step' || name === 'wade' ? SOUND.stepFar : Math.max(0, Math.min(1, (d - SOUND.near) / (SOUND.far - SOUND.near))) * (name === 'gold' ? SOUND.goldFar : 1); // 0 = 近，1 = 遠
   // 一直爆炸就慢慢變小聲，耳朵才不會累；停幾秒後的第一發又是完整的音量
   sound.tired *= Math.exp(-(c.currentTime - sound.tiredAt) / SOUND.rest);
   sound.tiredAt = c.currentTime;
-  const calm = name === 'step' ? 1 : 1 / (1 + SOUND.tire * sound.tired); // 腳步不受爆炸影響
+  const calm = name === 'step' || name === 'wade' || name === 'bones' || name.startsWith('gold') ? 1 : 1 / (1 + SOUND.tire * sound.tired); // 腳步和骷髏垮掉不受爆炸影響
   if (name.startsWith('boom')) sound.tired++;
   const src = c.createBufferSource(), gain = c.createGain();
   src.buffer = sound.buffers[pickSound(name)];
-  src.playbackRate.value = 1 + (Math.random() * 2 - 1) * SOUND.vary;
+  src.playbackRate.value = name === 'gold' ? 1 : 1 + (Math.random() * 2 - 1) * SOUND.vary; // 掉金幣固定同一聲，不變音高
   gain.gain.value = volume * Math.pow(SOUND.farVolume, k) * calm * (0.88 + Math.random() * 0.12);
   // 越遠，低音和高音都越少，聽起來就像在遠處
   const low = c.createBiquadFilter(), high = c.createBiquadFilter();
@@ -177,6 +188,10 @@ function playSound(name, x, y, volume) {
     pan.connect(sound.out);
   } else gain.connect(sound.out);
   src.start();
+  if (end) {
+    gain.gain.setTargetAtTime(0, c.currentTime + end, 0.03);
+    src.stop(c.currentTime + end + 0.25);
+  }
 }
 
 // 聲音開關：在「裝備」下面

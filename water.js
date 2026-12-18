@@ -31,19 +31,151 @@ function waterArea(spr) {
   if (spr.area) return spr.area;
   const w = 120, h = 60, c = document.createElement('canvas');
   c.width = w; c.height = h;
-  const g = c.getContext('2d'), spots = [];
+  const g = c.getContext('2d'), spots = [], mask = new Uint8Array(w * h);
   g.drawImage(spr.water, 0, 0, w, h);
   let top = 1, bottom = 0;
   try {
     const d = g.getImageData(0, 0, w, h).data;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       if (d[(y * w + x) * 4 + 3] < 110) continue;
+      mask[y * w + x] = 1;
       spots.push([(x + 0.5) / w, (y + 0.5) / h]);
       top = Math.min(top, (y - 1) / h); bottom = Math.max(bottom, (y + 2) / h);
     }
   } catch (e) { /* 直接點開檔案玩時，瀏覽器不准讀圖片 */ }
-  if (!spots.length) { spots.push([0.5, 0.5]); top = 0; bottom = 1; }
-  return (spr.area = { spots, top: Math.max(0, top), bottom: Math.min(1, bottom) });
+  if (!spots.length) { spots.push([0.5, 0.5]); top = 0; bottom = 1; mask.fill(1); }
+  return (spr.area = { spots, mask, w, h, top: Math.max(0, top), bottom: Math.min(1, bottom) });
+}
+
+// ---------- 踩水：腳踩到水窪時，水面一圈圈漣漪往外擴散，濺起的小水滴落回水面也有小漣漪 ----------
+// 漣漪不是一條線：外圈是反光的亮波峰、裡面跟著暗的波谷，邊緣是軟的，形狀有一點點不規則，
+// 而且只出現在水面上（超出水窪的部分剪掉），不會畫到旁邊的泥土
+const WADE = {
+  rings: 2,     // 一次踩水推出幾道波
+  ringSize: 11, // 漣漪擴散到多大
+  life: 0.8,    // 多久淡掉（秒）
+  drops: 7,     // 濺起幾顆水滴
+  alpha: 0.3,   // 多明顯（淡淡的就好，太明顯反而假）
+};
+const wadeRings = [];
+// (x, y) 在哪個水窪的水裡：看水窪圖片那個位置是不是水（不是旁邊的泥土）。不在水裡回傳 null
+function inWater(x, y) {
+  const q = toScreen(x, y);
+  for (const p of world.puddles) {
+    if (Math.abs(p.x - x) > p.r * 2 || Math.abs(p.y - y) > p.r * 2 || !p.spr.water) continue;
+    const c = toScreen(p.x, p.y), hw = p.r * 1.5, hh = p.r * 0.75;
+    const u = ((q.sx - c.sx) * p.flip + hw) / (hw * 2), v = (q.sy - c.sy + hh) / (hh * 2);
+    if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+    const m = waterArea(p.spr);
+    if (m.mask[Math.floor(v * m.h) * m.w + Math.floor(u * m.w)]) return p;
+  }
+  return null;
+}
+// a = 往哪個方向推（世界角度；null = 四面八方一樣，像水滴落下）
+function addRipple(p, x, y, size, life, rings, strength, a) {
+  wadeRings.push({ p, x, y, t: 0, life, size, rings, strength, a,
+    // 每道波都不規則：波的形狀用幾個隨機的起伏疊出來，還有幾段斷掉的地方
+    shape: Array.from({ length: rings }, (_, k) => ({
+      delay: k * rand(0.12, 0.2), push: rand(0.35, 0.6),
+      bumps: [[rand(0, 6.3), rand(0.05, 0.1), 2], [rand(0, 6.3), rand(0.04, 0.08), 3], [rand(0, 6.3), rand(0.02, 0.05), 5]],
+      gaps: [[rand(0, 6.3), rand(0.2, 0.5)], [rand(0, 6.3), rand(0.15, 0.4)]],
+    })) });
+}
+// 腳踩在 (x, y)：有水就濺水，回傳 true（就不揚灰塵）
+function wadeAt(x, y, a) {
+  const p = world.puddles && inWater(x, y);
+  if (!p) return false;
+  // 每一步踩水的力道都不一樣：輕輕踩幾乎不濺，踩重一點才濺起一小片；濺的方向也每次偏一點
+  const hard = Math.pow(Math.random(), 1.4) * 1.3;              // 0 ～ 1.3，大部分是輕的
+  addRipple(p, x, y, WADE.ringSize * rand(0.75, 1.1) * (0.8 + hard * 0.3), WADE.life * rand(0.85, 1.15), WADE.rings, 0.7 + hard * 0.4, a);
+  const n = Math.round(WADE.drops * hard * rand(0.5, 1.2));     // 輕踩時 0～2 顆，重踩時多一些
+  const aim = a + rand(-0.7, 0.7), spread = rand(0.6, 1.6);     // 這一下主要往哪裡濺、散得多開
+  for (let i = 0; i < n; i++) {
+    const d = aim + rand(-spread, spread) * (Math.random() < 0.25 ? 2 : 1); // 少數往旁邊、後面飛
+    const sp = rand(6, 26) * (0.6 + hard * 0.5), big = Math.random() < 0.15;  // 偶爾一顆大一點、飛得低
+    addParticle('drop', x + rand(-3, 3), y + rand(-3, 3), rand(0.5, 2), {
+      vx: Math.cos(d) * sp, vy: Math.sin(d) * sp,
+      vz: big ? rand(25, 45) : rand(35, 85) * (0.6 + hard * 0.4),
+      size: big ? rand(1.4, 2) : rand(0.7, 1.3), life: 1, drag: 0.97,
+    });
+  }
+  return true;
+}
+// 小水滴落回水面：一圈很小的漣漪（落在泥土上就沒有）
+function dropLands(x, y) {
+  const p = inWater(x, y);
+  if (p) addRipple(p, x, y, rand(2.5, 4), rand(0.4, 0.55), 1, 0.25, null);
+}
+function updateWade(dt) {
+  for (const s of wadeRings) s.t += dt;
+  for (let i = wadeRings.length - 1; i >= 0; i--) if (wadeRings[i].t >= wadeRings[i].life) wadeRings.splice(i, 1);
+}
+const wadeCanvas = document.createElement('canvas'), wadeCtx = wadeCanvas.getContext('2d');
+// 水面上的漣漪（畫完水窪接著畫，在角色腳下）：每一組先畫在小畫布上，用水窪的形狀剪掉水外面的部分，再貼回去
+function drawWade() {
+  if (!wadeRings.length) return;
+  const k = camT.s * DPR, o = wadeCtx;
+  for (const s of wadeRings) {
+    const c = toScreen(s.x, s.y), R = s.size * 2.6 + 4; // 往前推的波會跑比較遠，畫布要夠大
+    const cw = Math.ceil(R * 2 * k), ch = Math.ceil(R * k * 1.2);
+    if (wadeCanvas.width < cw || wadeCanvas.height < ch) { wadeCanvas.width = Math.max(wadeCanvas.width, cw); wadeCanvas.height = Math.max(wadeCanvas.height, ch); }
+    o.setTransform(1, 0, 0, 1, 0, 0);
+    o.globalCompositeOperation = 'source-over'; o.globalAlpha = 1;
+    o.clearRect(0, 0, cw, ch);
+    o.setTransform(k, 0, 0, k, R * k, R * 0.6 * k); // 漣漪中心在小畫布中間，單位跟畫面一樣
+    let any = false;
+    for (let i = 0; i < s.rings; i++) {
+      const sh = s.shape[i], f = (s.t / s.life - sh.delay) / (1 - sh.delay);
+      if (f <= 0 || f >= 1) continue;
+      any = true;
+      const r = s.size * (0.15 + 0.85 * (1 - Math.pow(1 - f, 2.2))); // 一開始推得快，後來變慢
+      const A = s.strength * WADE.alpha * Math.pow(1 - f, 1.6) * (1 - i * 0.3);
+      // 沿著一圈取點：腳推的方向（前面）波比較遠、比較明顯，後面和兩側弱很多；形狀有起伏，有幾段斷掉
+      const N = s.size > 8 ? 40 : 14, pts = []; // 小水滴的漣漪很小，少取幾個點就夠
+      for (let n = 0; n <= N; n++) {
+        const th = n / N * Math.PI * 2;
+        const front = s.a === null ? 1 : Math.cos(th - s.a);              // 1 = 正前方，-1 = 正後方
+        let rr = r * (1 + (s.a === null ? 0 : sh.push * front));         // 前面推得比較遠
+        for (const [ph, amt, fr] of sh.bumps) rr += r * amt * Math.sin(th * fr + ph);
+        let w = s.a === null ? 1 : Math.max(0.12, 0.25 + 0.75 * front);   // 前面亮、後面淡
+        for (const [g0, gw] of sh.gaps) { const d = Math.abs(angleGap(th, g0)); if (d < gw) w *= d / gw; } // 斷掉的地方
+        const q = toScreen(s.x + Math.cos(th) * rr, s.y + Math.sin(th) * rr);
+        pts.push([q.sx - c.sx, q.sy - c.sy, w]);
+      }
+      // 一段一段畫：外面一圈亮的波峰，裡面一點點跟著暗的波谷，寬一點的淡線疊細一點的線，邊緣才是軟的
+      o.lineCap = 'butt';
+      const lw = 0.6 + r * 0.06;
+      for (const [col, off, wid, mul] of [['8,10,14', -lw * 1.4, lw * 2.4, 0.3], ['206,216,226', 0, lw * 3, 0.18], ['214,222,230', 0, lw * 1.2, 0.3]]) {
+        o.strokeStyle = 'rgb(' + col + ')';
+        o.lineWidth = wid;
+        for (let n = 0; n < N; n++) {
+          const [x0, y0, w0] = pts[n], [x1, y1, w1] = pts[n + 1];
+          const a = A * mul * (w0 + w1) / 2;
+          if (a < 0.01) continue;
+          const k0 = off ? 1 + off / Math.max(1, Math.hypot(x0, y0 * 2)) : 1, k1 = off ? 1 + off / Math.max(1, Math.hypot(x1, y1 * 2)) : 1;
+          o.globalAlpha = Math.min(1, a);
+          o.beginPath(); o.moveTo(x0 * k0, y0 * k0); o.lineTo(x1 * k1, y1 * k1); o.stroke();
+        }
+      }
+      o.globalAlpha = 1;
+    }
+    // 剛踩下去的一瞬間，腳下的水被壓開：中心暗一下
+    const hit = 1 - s.t / 0.18;
+    if (hit > 0 && s.strength >= 1) {
+      o.save(); o.scale(1, 0.5);
+      const g = o.createRadialGradient(0, 0, 0, 0, 0, s.size * 0.35);
+      g.addColorStop(0, 'rgba(5,6,8,' + 0.35 * hit + ')'); g.addColorStop(1, 'rgba(5,6,8,0)');
+      o.fillStyle = g; o.beginPath(); o.arc(0, 0, s.size * 0.35, 0, Math.PI * 2); o.fill();
+      o.restore(); any = true;
+    }
+    if (!any) continue;
+    // 剪掉水窪外面的部分（用水窪自己的圖當形狀）
+    const p = s.p, pc = toScreen(p.x, p.y), hw = p.r * 1.5, hh = p.r * 0.75;
+    o.setTransform(k * p.flip, 0, 0, k, (pc.sx - c.sx + R) * k, (pc.sy - c.sy + R * 0.6) * k);
+    o.globalCompositeOperation = 'destination-in';
+    o.drawImage(p.spr.water, -hw, -hh, hw * 2, hh * 2);
+    ctx.drawImage(wadeCanvas, 0, 0, cw, ch, c.sx - R, c.sy - R * 0.6, cw / k, ch / k);
+  }
 }
 
 // 畫面上所有的水窪。在角色和草叢之前畫，所以站在水前面的東西會正常擋住水面
@@ -159,11 +291,6 @@ function updateReflection(p, c, hw, hh, zoom, visible, view) {
       if (q.type !== 'fire') continue;
       const a = q.life / q.maxLife;
       glow(a > 0.6 ? SPRITE.yellow : SPRITE.orange, toScreen(q.x, q.y), q.z, q.size * 0.8, q.size * 1.1, a * 0.6);
-    }
-    if (self) {                                              // 法杖的火光
-      const tip = staffTip(), s = { sx: tip.hx, sy: 2 * ps.sy - tip.hy };
-      glow(SPRITE.orange, s, 18, 13, 19, 0.9);
-      glow(SPRITE.white, s, 18, 4, 6, 0.9);
     }
   } finally {
     ctx = main; mirrored = false;

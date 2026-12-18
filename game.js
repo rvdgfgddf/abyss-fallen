@@ -20,14 +20,22 @@ const CONFIG = {
   fireballCost: 15,        // 放一次火球要花多少魔力
 
   castRange: 260,          // 火球施法距離：怪在這範圍內才放火球，太遠就走過去
+  closeIn: 0.8,            // 走過去打怪時，要走到施法距離的這個比例內才停下來（不然怪一動就出範圍，變成走一步停一步）
   castCooldown: 0.9,       // 每幾秒放一次火球
   fireballSpeed: 380,
   fireballDamage: [19, 26], // 每次傷害在這個範圍內隨機（怪物 40 血，大多兩發打死，偶爾要三發）
   fireballRadius: 50,      // 爆炸範圍
 
   sightRange: 380,         // 法師的視野：這個距離內的怪才看得到、才打得到，外面是迷霧
+  seenEnough: 0.75,        // 探索的目的地進到視野的這個比例內，就算看過了（看得到沒怪、沒路），換下一個，不用真的走進去
 
   monsterHp: 40,
+  monsterName: '骷髏',  // 怪物的名字（畫面上方顯示用）
+  targetShow: 3,       // 打到怪物後，上方的名字和血條留幾秒
+  targetRed: 0.12,     // 血條紅色的不透明度（1 = 不透明）
+  targetWidth: 90,     // 血條多長（像素）
+  targetHeight: 26,    // 血條多粗（像素）
+  targetDown: 40,      // 名字和血條再往下移多少（像素）
   monsterSpeed: 45,        // 怪物追人的速度（慢）
   monsterWanderSpeed: 18,  // 怪物平常閒晃的速度
   monsterWanderRange: 90,  // 怪物平常在自己的地盤附近多遠內閒晃
@@ -62,6 +70,9 @@ const CONFIG = {
   goldMax: 12,             // 第 1 層一堆最多幾枚
   depthGold: 0.3,          // 每深一層，金額多幾成（0.3 = 多三成）
   goldOnGround: 150,       // 地上最多留幾堆，太多時最舊的消失
+  goldToss: 0.55,          // 金幣從怪物身上拋出去，飛幾秒才落地（落地那一下才有聲音）
+  goldScale: 0.65,         // 金幣畫多大（1 = 原本的圖）
+  goldTossHeight: 34,      // 拋多高（法師大約 75 高）
 
   // 網頁被暫停（手機背景、鎖螢幕、電腦睡眠）後回來
   awayMaxHours: 8,         // 最多算幾小時
@@ -176,7 +187,34 @@ function moveWithSteering(e, ux, uy, step, radius) {
 
 // 往 (tx, ty) 走 step 的距離：蕨類叢會繞過去（walk.js），墓碑會往旁邊閃。回傳走的方向
 function walkToward(e, tx, ty, step) {
-  const ox = e.x, oy = e.y, v = walkDir(e, tx, ty);
+  const ox = e.x, oy = e.y;
+  let v = walkDir(e, tx, ty);
+  if (e === player) {
+    // 法師轉彎像真的人：身體一秒最多轉 WALK.turnRate（弧度），路線跟著慢慢彎過去；
+    // 要轉的角度越大，腳步越慢（掉頭時幾乎停下來轉身，不會原地瞬間翻過去）
+    const p = e.heading;
+    if (p) {
+      const a = 1 - Math.exp(-step / WALK.smooth), x = p.x + (v.x - p.x) * a, y = p.y + (v.y - p.y) * a; // 路線的小修正先抹平
+      const want = Math.hypot(x, y) > 0.2 ? Math.atan2(y, x) : Math.atan2(v.y, v.x), cur = Math.atan2(p.y, p.x);
+      const gap = angleGap(want, cur), dt = step / CONFIG.playerSpeed;
+      const h = cur + clamp(gap, -WALK.turnRate * dt, WALK.turnRate * dt);
+      v = { x: Math.cos(h), y: Math.sin(h) };
+      step *= clamp(0.3 + 0.7 * Math.cos(Math.min(Math.PI / 2, Math.abs(gap))), 0.3, 1); // 轉越多走越慢
+    }
+    e.heading = v;
+  }
+  // 法師的圖只有 8 個方向：實際走的方向跟圖的方向不一樣時，看起來像斜著飄。
+  // 所以要走的方向跟現在的圖差不多時，就照圖的方向走（路線會稍微 Z 字，但腳跟身體一定對得上）
+  // 靠近蕨類時不這樣做（照圖的方向走可能會撞進去卡住）；照圖的方向走不動時，也改回照路線走
+  if (e === player && e.dir !== undefined && walkClear(e.x, e.y) >= WALK.keep) {
+    const a = (1 - e.dir) * Math.PI / 4;
+    if (Math.abs(angleGap(Math.atan2(v.y, v.x), a)) < WALK.lockDir) {
+      moveWithSteering(e, Math.cos(a), Math.sin(a), step, 12);
+      stayWalkable(e, ox, oy);
+      if (Math.hypot(e.x - ox, e.y - oy) > step * 0.6) return Math.atan2(v.y, v.x);
+      e.x = ox; e.y = oy;
+    }
+  }
   moveWithSteering(e, v.x, v.y, step, 12);
   stayWalkable(e, ox, oy);
   return Math.atan2(v.y, v.x);
@@ -357,15 +395,25 @@ function dropGold(x, y, amount) {
     if (Math.random() >= CONFIG.goldChance) return;
     amount = Math.round(rand(CONFIG.goldMin, CONFIG.goldMax) * (1 + CONFIG.depthGold * (depth - 1)));
   }
-  const a = rand(0, Math.PI * 2), r = rand(10, 22); // 稍微偏開，不要蓋在骨頭正中間
-  let gx = x + Math.cos(a) * r, gy = y + Math.sin(a) * r;
-  if (!walkable(gx, gy)) { gx = x; gy = y; } // 不掉進蕨類叢裡（看不到）
-  placeGold(gx, gy, amount, Math.random() < 0.5);
+  placeGold(x, y, amount, Math.random() < 0.5); // 在怪物死掉的地方直直往上拋、再落回原地
 }
-function placeGold(x, y, amount, flip) {
-  recordEvent(['gold', x, y, amount, flip]);
-  golds.push({ x, y, amount, flip, size: amount < 6 ? 0 : amount < 15 ? 1 : 2, t: time }); // 錢越多，堆得越大
+// fx, fy = 從哪裡拋出來（怪物身上）；金幣先往上拋、翻幾圈，落到 x, y
+function placeGold(x, y, amount, flip, fx = x, fy = y) {
+  recordEvent(['gold', x, y, amount, flip, fx, fy]);
+  golds.push({ x, y, fx, fy, amount, flip, size: amount < 6 ? 0 : amount < 15 ? 1 : 2, t: time, landed: false }); // 錢越多，堆得越大
   if (golds.length > CONFIG.goldOnGround) golds.shift();
+}
+// 金幣在空中：u = 飛了幾成（0～1），回傳現在的位置和離地多高
+function goldFlight(g) {
+  const u = g.landed === false ? Math.min(1, (time - g.t) / CONFIG.goldToss) : 1;
+  return { u, x: g.fx + (g.x - g.fx) * u, y: g.fy + (g.y - g.fy) * u,
+    z: 10 * (1 - u) + 4 * CONFIG.goldTossHeight * u * (1 - u) }; // 從腰的高度拋出，畫一道弧線
+}
+function updateGold() {
+  for (const g of golds) if (g.landed === false && time - g.t >= CONFIG.goldToss) {
+    g.landed = true;
+    playSound('gold', g.x, g.y, SOUND.gold); // 落地那一下才出聲
+  }
 }
 function deathReplay0(frames) { return frames.length ? frames[0].t : Infinity; } // 回放從什麼時候開始
 // 金幣平躺在地上：在所有人腳下，跟地面一樣被火光照亮、被霧遮住
@@ -374,12 +422,33 @@ function drawGold(cam, zoom) {
   for (const g of golds) {
     const sp = art && art[g.size];
     if (!sp || !sp.c) continue; // 圖片還沒載好
-    const s = toScreen(g.x, g.y);
+    const f = goldFlight(g), s = toScreen(f.x, f.y);
     if (Math.abs(s.sx - cam.sx) > hw || Math.abs(s.sy - cam.sy) > hh || exploredValue(g.x, g.y) === 0) continue;
     const a = fine(sp);
+    if (f.u < 1) continue; // 還在空中的畫在後面（drawGoldAir）
     if (g.flip) { ctx.save(); ctx.translate(s.sx * 2, 0); ctx.scale(-1, 1); } // 左右翻面，看起來不會都一樣
-    ctx.drawImage(sized(a, 1), s.sx - a.ax, s.sy - a.ay, a.w, a.h);
+    const k = CONFIG.goldScale;
+    ctx.drawImage(sized(a, k), s.sx - a.ax * k, s.sy - a.ay * k, a.w * k, a.h * k);
     if (g.flip) ctx.restore();
+  }
+}
+// 還在空中的金幣：畫在所有人和植物上面，也不被夜色壓暗（不然很小又很暗，幾乎看不到在飛）
+function drawGoldAir(cam, zoom) {
+  const art = worldArt.goldSprites, hw = W / 2 / zoom + 40, hh = H / 2 / zoom + 40;
+  for (const g of golds) {
+    if (g.landed !== false) continue;
+    const sp = art && art[g.size];
+    if (!sp || !sp.c) continue;
+    const f = goldFlight(g), s = toScreen(f.x, f.y);
+    if (f.u >= 1 || Math.abs(s.sx - cam.sx) > hw || Math.abs(s.sy - cam.sy) > hh || exploredValue(g.x, g.y) === 0) continue;
+    const a = fine(sp), k = 1 - f.z / (CONFIG.goldTossHeight + 10);
+    ctx.fillStyle = `rgba(0,0,0,${0.4 * k})`; // 地上的小影子：金幣越低越深
+    ctx.beginPath(); ctx.ellipse(s.sx, s.sy, 7 * (0.6 + 0.4 * k), 3.5 * (0.6 + 0.4 * k), 0, 0, Math.PI * 2); ctx.fill();
+    const big = (1 + 0.35 * (1 - f.u)) * CONFIG.goldScale; // 不翻轉，一直正面朝上；剛拋出時大一點
+    ctx.save(); ctx.translate(s.sx, s.sy - f.z);
+    ctx.scale((g.flip ? -1 : 1) * big, big);
+    ctx.drawImage(sized(a, 1), -a.ax, -a.ay, a.w, a.h);
+    ctx.restore();
   }
 }
 
@@ -443,7 +512,8 @@ function fallPaused() { return intro !== null && intro.t < FALL.name; }
 
 // ---------- 縮放畫面：手機兩指開合，電腦用滑鼠滾輪 ----------
 const ZOOM_KEY = 'abyss-fallen-zoom';
-const ZOOM_MIN = 0.5, ZOOM_MAX = 1.21; // 最大只放到這樣：再大圖會糊、看起來假
+const ZOOM_MIN = 0.5, ZOOM_MAX = 2; // 可以自由縮放到 2 倍
+let zoomMax = ZOOM_MAX;
 let userZoom = 0; // 玩家調過的縮放；0 = 還沒調過，用預設值
 try { userZoom = clamp(parseFloat(localStorage.getItem(ZOOM_KEY)) || 0, 0, ZOOM_MAX); } catch (e) { /* 讀不到就用預設 */ }
 
@@ -451,7 +521,7 @@ function viewZoom() {
   return userZoom || (Math.min(W, H) < 600 ? 0.8 : 1);
 }
 function setZoom(z) {
-  userZoom = clamp(z, ZOOM_MIN, ZOOM_MAX);
+  userZoom = clamp(z, ZOOM_MIN, zoomMax);
 }
 function saveZoom() {
   try { localStorage.setItem(ZOOM_KEY, userZoom); } catch (e) { /* 存不了就算了 */ }
@@ -510,8 +580,8 @@ function findSpot(minDist) {
   return null;
 }
 
-// 記住地圖每一區上次去過的時間，法師才會走遍整張地圖，不會一直在中間打轉
-const VISIT = { cell: 240, reach: 280, n: Math.ceil(MAP_SIZE / 240), at: [] }; // at：上次去過的時間，沒去過是 -1
+// 記住地圖每一區上次去過（看過）的時間，法師才會走遍整張地圖，不會一直在中間打轉。視野看得到的就算去過了
+const VISIT = { cell: 240, reach: 340, n: Math.ceil(MAP_SIZE / 240), at: [] }; // at：上次去過的時間，沒去過是 -1
 function markVisited() {
   const V = VISIT, lo = v => Math.max(0, Math.floor((v - V.reach) / V.cell)), hi = v => Math.min(V.n - 1, Math.floor((v + V.reach) / V.cell));
   for (let j = lo(player.y); j <= hi(player.y); j++) {
@@ -618,7 +688,7 @@ function startReplay() {
   };
   deathReplay = null;
   golds = golds.filter(g => g.t < deathReplay0(replaying.frames)); // 回放期間掉的，回放時再掉一次
-  particles = []; texts = []; lights = []; scorches = []; bones = [];
+  particles = []; texts = []; lights = []; scorches = []; bones = []; if (typeof wadeRings !== 'undefined') wadeRings.length = 0;
   gameOver = false;
   applyFrame(replaying.frames[0]);
 }
@@ -638,7 +708,7 @@ function replayEvent(ev) {
   else if (type === 'explode') explodeFx(x, y);
   else if (type === 'chips') emitStoneChips({ x, y });
   else if (type === 'bones') dropBones(x, y, ev[3], ev[4], ev[5]);
-  else if (type === 'gold') placeGold(x, y, ev[3], ev[4]);
+  else if (type === 'gold') placeGold(x, y, ev[3], ev[4], ev[5], ev[6]);
   else if (type === 'levelup') levelUpFx(x, y);
   else if (type === 'text') addText(x, y, ev[3], ev[4], ev[5], ev[6], ev[7]);
 }
@@ -883,6 +953,7 @@ function saveGame() {
     lastSeen: Date.now(),     // 最後一次存檔的時間
     // 玩家正在離開中：記住什麼時候離開的，網頁被手機關掉再打開也能接著算
     away: absence && { ...absence, died: absence.died || gameOver },
+    gear,                     // 身上穿的和背包裡的東西
   };
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { /* 存不了就算了，不影響遊戲 */ }
 }
@@ -902,6 +973,13 @@ function loadGame() {
   depth = Math.max(1, Math.floor(data.depth) || 1);
   rateSeconds = Math.max(0, data.rateSeconds || 0);
   rateKills = Math.max(0, data.rateKills || 0);
+  // 裝備：只留認得的物品（舊存檔沒有這一項，就用一開始的背包）
+  if (data.gear && typeof data.gear === 'object') {
+    gear.worn = {};
+    for (const [slot, id] of Object.entries(data.gear.worn || {})) if (ITEMS[id] && ITEMS[id].slot === slot) gear.worn[slot] = id;
+    gear.bag = (Array.isArray(data.gear.bag) ? data.gear.bag : []).filter(b => b && ITEMS[b.id] && b.at >= 0);
+    for (const id of Object.values(gear.worn)) loadGearArt(id);
+  }
   // 從上次存檔的時間開始算：關掉網頁這段期間，法師也在掛機（最多算 8 小時）
   if (data.lastSeen && data.lastSeen < Date.now()) {
     lastTick = data.lastSeen;
@@ -1135,8 +1213,15 @@ function update(dt) {
   const inRange = seen.filter(m => dist(player, m) <= CONFIG.castRange);
   // 施法範圍內最近、而且中間沒有墓碑擋著的那隻
   const clearShot = inRange.find(m => !blockingGrave(player.x, player.y, m.x, m.y, 6));
+  // 正在走向某隻怪：決定了就走到夠近再停（怪死了、開始追過來、或有別的怪追到面前就不走了）
+  const c = player.closing;
+  if (c && (c.hp <= 0 || c.state !== 'idle' || dist(player, c) <= CONFIG.castRange * CONFIG.closeIn || dist(player, c) > CONFIG.sightRange
+    || inRange.some(m => m.state !== 'idle'))) player.closing = null;
 
-  if (clearShot) {
+  if (player.closing && !descending) {
+    player.facing = walkToward(player, player.closing.x, player.closing.y, CONFIG.playerSpeed * dt);
+    player.walking = true;
+  } else if (clearShot) {
     // 有打得到的怪：站好放火球（魔力不夠就等）
     player.facing = Math.atan2(clearShot.y - player.y, clearShot.x - player.x);
     if (player.castTimer <= 0 && player.mana >= CONFIG.fireballCost) {
@@ -1163,13 +1248,20 @@ function update(dt) {
   } else if (seen.length) {
     // 看到怪了，但還打不到：走過去
     const m = seen[0];
-    player.facing = walkToward(player, m.x, m.y, CONFIG.playerSpeed * dt);
-    player.walking = true;
+    if (m.state !== 'idle') {
+      // 怪已經發現法師、自己走過來了：站著等牠進入施法距離就好，不用迎上去
+      player.facing = Math.atan2(m.y - player.y, m.x - player.x);
+    } else {
+      player.closing = m;
+      player.facing = walkToward(player, m.x, m.y, CONFIG.playerSpeed * dt);
+      player.walking = true;
+    }
     // 原本要去的地方留著，打完繼續走
   } else {
     // 什麼都沒看到：在地圖上探索，優先去還沒走過的地方
     player.waypointTimer -= dt;
-    if (!player.waypoint || player.waypointTimer <= 0 || dist(player, player.waypoint) < 30) {
+    // 目的地已經在眼前看得清楚了（沒有怪、走過去也沒東西）：不用走進去，直接換下一個
+    if (!player.waypoint || player.waypointTimer <= 0 || dist(player, player.waypoint) < CONFIG.sightRange * CONFIG.seenEnough) {
       player.waypoint = findUnexplored(350) || { x: MAP_SIZE / 2, y: MAP_SIZE / 2 };
       player.waypointTimer = 5 + dist(player, player.waypoint) / CONFIG.playerSpeed * 1.5; // 走太久就換一個
     }
@@ -1350,6 +1442,7 @@ function castFx(x, y) {
 
 function explode(f) {
   f.exploded = true;
+  let best = null;
   for (const m of monsters) {
     if (dist(f, m) <= CONFIG.fireballRadius) {
       const dmg = Math.round(rand(CONFIG.fireballDamage[0], CONFIG.fireballDamage[1])); // 每隻分開算
@@ -1358,8 +1451,10 @@ function explode(f) {
       m.hitFrom = Math.atan2(f.y - m.y, f.x - m.x); // 爆炸在哪一邊（死掉時往另一邊噴）
       aggro(m); // 被打到就會發現法師
       addDamageText(m.x, m.y, dmg, '#ffd27a', 62);
+      if (m.hp > 0 && (!best || m.hp > best.hp)) best = m;
     }
   }
+  if (best) target = { m: best, t: time }; // 這次炸到的怪裡，剩下血最多的那隻顯示在畫面上方
   explodeFx(f.x, f.y);
 }
 
@@ -1476,10 +1571,15 @@ function updateEffects(dt) {
       if (p.z < 0) { p.z = 0; p.vz *= -0.3; p.vx *= 0.5; p.vy *= 0.5; }
     } else if (p.type === 'fire') {
       p.vz += 30 * dt; // 火焰往上飄
+    } else if (p.type === 'drop') {
+      p.vz -= 420 * dt; // 水滴落回水面就不見，落在水裡會有一圈小漣漪（water.js）
+      if (p.z < 0) { p.life = 0; dropLands(p.x, p.y); }
     }
     p.life -= dt;
   }
   particles = particles.filter(p => p.life > 0);
+  updateWade(dt); // 踩水的波紋（water.js）
+  updateGold(); // 金幣落地出聲
   for (const t of texts) { t.z += 40 * dt; t.life -= dt; }
   texts = texts.filter(t => t.life > 0);
   for (const l of lights) l.life -= dt;
@@ -1610,10 +1710,26 @@ function drawLightMap(lightList) {
   ctx.drawImage(lightCanvas, 0, 0, canvas.width, canvas.height);
 }
 
+// 鏡頭：慢一點點跟上法師，走路時稍微落後、停下來時慢慢停（有重量感，不會硬梆梆地黏在身上）
+const CAMERA = {
+  lag: 0.15,  // 鏡頭跟上的慢度（秒，越大越慢；0 = 直接黏在法師身上）
+  snap: 260,  // 離法師超過這麼遠就直接跳過去（換地圖、跳下墜落點時）
+};
+let camPos = null, camTime = 0;
+function followCamera() {
+  const now = performance.now(), dt = Math.min(0.1, (now - camTime) / 1000 || 0);
+  camTime = now;
+  if (!camPos || !CAMERA.lag || Math.hypot(player.x - camPos.x, player.y - camPos.y) > CAMERA.snap) { camPos = { x: player.x, y: player.y }; return camPos; }
+  const a = 1 - Math.exp(-dt / CAMERA.lag);
+  camPos.x += (player.x - camPos.x) * a; camPos.y += (player.y - camPos.y) * a;
+  return camPos;
+}
+
 function drawScene() {
   sharpFrame(); // 準備清晰的圖片（sharp.js）
-  // 鏡頭跟著法師，爆炸時輕微震動
-  const cam = toScreen(player.x, player.y);
+  // 鏡頭跟著法師（慢一點點），爆炸時輕微震動
+  const view = followCamera();
+  const cam = toScreen(view.x, view.y);
   const zoom = viewZoom();
   const shx = (Math.random() - 0.5) * shake * 2, shy = (Math.random() - 0.5) * shake * 2;
   camT = { s: zoom, ox: W / 2 - cam.sx * zoom + shx, oy: H / 2 - cam.sy * zoom + shy };
@@ -1639,6 +1755,7 @@ function drawScene() {
   const visible = monsters.filter(m => sightAlpha(m) > 0.02); // 視野外的怪完全不畫
   drawWetGround();                 // 下雨時地面變濕變暗（rain.js）
   drawPuddles(cam, zoom, visible); // 積水和水裡的倒影（water.js）
+  drawWade();                      // 踩水的波紋（water.js）
   drawSplashes();                  // 雨滴打在地上的水花
 
   drawBoneGround();  // 已經變成地面的骨頭（bones.js）
@@ -1668,6 +1785,19 @@ function drawScene() {
       drawSprite(SPRITE.smoke, p.x, p.y, p.z, p.size * (1 + (1 - f) * 1.5), 0.5 * f);
     } else if (p.type === 'dust') {
       drawSprite(SPRITE.dust, p.x, p.y, p.z, p.size * (1 + (1 - f) * 0.9), 0.55 * f);
+    } else if (p.type === 'drop') {
+      const s = toScreen(p.x, p.y); // 濺起的小水滴：淡淡的亮點
+      // 濺起的小水滴：順著飛的方向拉成一小段細線（飛得快拉得長），快落回水面時變淡
+      const vx = p.vx - p.vy, vy = (p.vx + p.vy) / 2 - p.vz, v = Math.hypot(vx, vy) || 1;
+      const len = Math.min(4, 0.4 + v * 0.018) * (0.6 + p.size * 0.5);
+      ctx.globalAlpha = 0.8 * Math.min(1, p.z / 2 + 0.3);
+      ctx.strokeStyle = '#c3cdd6';
+      ctx.lineWidth = p.size * 0.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(s.sx, s.sy - p.z); ctx.lineTo(s.sx - vx / v * len, s.sy - p.z - vy / v * len); ctx.stroke();
+      ctx.lineCap = 'butt';
+    } else if (p.type === 'stepdust') {
+      drawStepDust(p); // 腳步灰塵（mage.js）
     } else if (p.type === 'bone' || p.type === 'chip') {
       const s = toScreen(p.x, p.y);
       ctx.globalAlpha = Math.min(1, f * 2);
@@ -1693,6 +1823,9 @@ function drawScene() {
     const ember = (s.life - (s.max - 1.2)) / 1.2; // 剛炸完的焦痕還帶一點餘燼紅光
     if (ember > 0) drawGroundSprite(SPRITE.red, s.x, s.y, 22, ember * 0.8);
   }
+  ctx.globalCompositeOperation = 'source-over';
+  drawGoldAir(cam, zoom); // 空中的金幣：在最上層、不被壓暗
+  ctx.globalCompositeOperation = 'lighter';
 
   for (const p of particles) {
     const f = p.life / p.maxLife;
@@ -1740,15 +1873,7 @@ function drawScene() {
     drawSprite(SPRITE.white, f.x, f.y, 18, 8, 1);
   }
 
-  // 法杖頂端的火光、怪物的紅眼
-  if (player.hp > 0 && !player.jump) { // 死了法杖的火就熄了
-    const tip = staffTip();
-    ctx.globalAlpha = 0.9;
-    const tipSize = 11 + Math.random() * 2;
-    ctx.drawImage(SPRITE.orange, tip.hx - tipSize, tip.hy - 18 - tipSize, tipSize * 2, tipSize * 2);
-    ctx.globalAlpha = 1;
-    ctx.drawImage(SPRITE.white, tip.hx - 3, tip.hy - 21, 6, 6);
-  }
+  // 怪物的紅眼（法師旁邊原本那團火光拿掉了：法師是真的角色了，手上不再浮著一顆光點）
   for (const m of visible) drawMonsterEyes(m);
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
@@ -2104,12 +2229,13 @@ function drawPlant(p, s, t) {
   ctx.restore();
 }
 
+const FERN_SEE_THROUGH = false; // true = 人物或怪物走到蕨類後面時，蕨類變半透明
 function drawProp(p, s, visible) {
   const sp = p.spr, k = p.scale;
   if (p.type === 'fern' || p.type === 'grass') {
     if (!sp.layers) return; // 圖片還沒載好
     if (p.type === 'fern') {
-      // 蕨類擋住法師或怪物時，慢慢變半透明
+      // 蕨類擋住法師或怪物時要不要變半透明（FERN_SEE_THROUGH，現在關掉：蕨類永遠不透明）
       const depth = p.x + p.y;
       const x = s.sx + sp.x0 * k, y = s.sy + sp.y0 * k, w = (sp.x1 - sp.x0) * k, h = (sp.y1 - sp.y0) * k;
       const covers = e => {
@@ -2117,7 +2243,7 @@ function drawProp(p, s, visible) {
         const q = toScreen(e.x, e.y);
         return q.sx > x && q.sx < x + w && q.sy > y - 6 && q.sy - 34 < y + h * 0.85;
       };
-      const target = covers(player) || visible.some(covers) ? 0.12 : 1;
+      const target = FERN_SEE_THROUGH && (covers(player) || visible.some(covers)) ? 0.12 : 1;
       p.alpha += (target - p.alpha) * 0.12;
       ctx.globalAlpha = p.alpha;
       if (p.low && p.scale > p.low) p.scale = Math.max(p.low, p.scale * 0.985); // 被倒下的怪物壓低，大約 1 秒
@@ -2159,10 +2285,14 @@ function drawPlayer() {
 }
 function drawMage(s) {
   const { hx, hy, bob } = staffTip();
-  if (!player.jump) drawShadow(player.x, player.y, 16);
+  if (!player.jump && !mirrored) drawContactShadow(ctx, player.x, player.y); // 腳底的接觸陰影（mage.js）
   if (mageArt.ready) {
     const d = player.dir || 0;
-    drawMageCell(ctx, mageArt.body[d], d, player.frame ?? MAGE.walkFrames, s.sx, s.sy);
+    const f = player.frame ?? MAGE.walkFrames;
+    drawGraded(ctx, s.sx, s.sy, g => { // 調色後再畫上去，融進環境（mage.js）
+      drawMageBody(g, d, f, s.sx, s.sy);
+      drawGearLayers(g, d, f, s.sx, s.sy); // 拿著、穿著的東西
+    });
     return;
   }
   // 圖還沒載好（或載不到）：先用簡單的形狀代替
@@ -2265,15 +2395,14 @@ function drawGlowScreen(x, y, r, color) {
 
 function drawHud() {
   hud.style.marginTop = replaying ? '72px' : ''; // 回放時讓開上方的標題
-  hud.innerHTML =
-    `墜淵第 ${gameOver && deathInfo ? deathInfo.depth : depth} 層<br>` +
-    `等級 ${level}` + (bestLevel > level ? `　<span style="color:#a08a68">最高紀錄 ${bestLevel}</span>` : '') + `<br>` +
-    `擊殺 ${kills}　時間 ${formatDuration(time)}`;
+  hud.innerHTML = ''; // 左上角不顯示文字（畫面保持乾淨）
 
   // 生命球（左下，紅）和魔力球（右下，藍）
-  drawOrb(50 + SAFE.l, H - 50 - SAFE.b, Math.ceil(player.hp), CONFIG.playerHp, '#1a0606', '#a01010');
-  drawOrb(W - 50 - SAFE.r, H - 50 - SAFE.b, Math.floor(player.mana), CONFIG.playerMana, '#06081a', '#1c3fb0');
+  // 顏色配合場景：月光下的暗色調，不要太鮮豔（生命 = 乾掉的暗血色，魔力 = 夜色的灰藍）
+  drawOrb(hudLeft() + ORB.edge, H - ORB.bottom - SAFE.b, Math.ceil(player.hp), CONFIG.playerHp, '#120a08', '#7a1e16', 'seraph');
+  drawOrb(W - hudRight() - ORB.edge, H - ORB.bottom - SAFE.b, Math.floor(player.mana), CONFIG.playerMana, '#090b10', '#2e4a74', 'gargoyle');
   drawXpBar();
+  drawTarget();
 
   if (gameOver) {
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
@@ -2295,65 +2424,198 @@ function drawHud() {
 }
 
 // 經驗條：在生命球和魔力球中間
+// ---------- 畫面上方：目前打的怪物名字和血量 ----------
+let target = null;      // { m: 怪物, t: 最後一次打到的時間 }
+let targetTop = { y: 10, at: -1 };
+function targetY(x0, x1) { // 避開上方的按鈕（手機上「裝備」和開發模式會在中間），每半秒重新量一次
+  const now = performance.now();
+  if (now - targetTop.at < 500) return targetTop.y;
+  let y = 10 + CONFIG.targetDown;
+  for (const el of document.querySelectorAll('#menuToggle, #menu.open, #hud, #dev > .head')) {
+    const r = el.getBoundingClientRect();
+    if (r.width && r.right > x0 && r.left < x1 && r.top < 60) y = Math.max(y, r.bottom + 8 + CONFIG.targetDown);
+  }
+  targetTop = { y, at: now };
+  return y;
+}
+function drawTarget() {
+  if (!target || replaying) return;
+  const m = target.m, age = time - target.t;
+  if (m.hp <= 0 || !monsters.includes(m) || age > CONFIG.targetShow) { target = null; return; }
+  const a = Math.min(1, (CONFIG.targetShow - age) / 0.5); // 最後半秒淡掉
+  const w = CONFIG.targetWidth, h = CONFIG.targetHeight, x0 = W / 2 - w / 2, y = targetY(x0, x0 + w);
+  const ratio = clamp(m.hp / m.maxHp, 0, 1);
+  ctx.save(); ctx.globalAlpha = a;
+  // 沒有邊框：半透明的深色底，血是暗紅色
+  ctx.fillStyle = 'rgba(8,6,5,0.7)'; ctx.fillRect(x0, y, w, h);
+  const g = ctx.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, '#ff2a1a'); g.addColorStop(1, '#b0100a');
+  ctx.globalAlpha = a * CONFIG.targetRed; ctx.fillStyle = g; ctx.fillRect(x0, y, w * ratio, h); ctx.globalAlpha = a;
+  // 名字在中間
+  ctx.font = '600 12px "Microsoft JhengHei", "PingFang TC", sans-serif';
+  ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+  ctx.textAlign = 'center';
+  ctx.strokeText(CONFIG.monsterName, W / 2, y + h / 2 + 1); ctx.fillStyle = '#d8c8a8'; ctx.fillText(CONFIG.monsterName, W / 2, y + h / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+  ctx.restore();
+}
+
 function drawXpBar() {
-  const x0 = 100 + SAFE.l, x1 = W - 100 - SAFE.r, y = H - 26 - SAFE.b, h = 9;
+  // 經驗條：簡單的細石框 + 深色凹槽，經驗是看得清楚的暗琥珀色
+  const x0 = hudLeft() + ORB.barGap, x1 = W - hudRight() - ORB.barGap, y = H - 22 - SAFE.b, h = 5;
   const w = x1 - x0;
   if (w < 60) return;
   const isMax = level >= CONFIG.maxLevel;
   const ratio = isMax ? 1 : xp / xpToNext(level);
 
-  // 底框
-  ctx.fillStyle = 'rgba(10,7,5,0.85)';
+  // 石框：上亮下暗
+  const sg = ctx.createLinearGradient(0, y - 2, 0, y + h + 2);
+  sg.addColorStop(0, '#5f5a52'); sg.addColorStop(1, '#24211d');
+  ctx.fillStyle = sg;
+  ctx.fillRect(x0 - 2, y - 2, w + 4, h + 4);
+  // 凹槽
+  ctx.fillStyle = '#080706';
   ctx.fillRect(x0, y, w, h);
-  // 經驗（暗金色漸層）
+  // 經驗
   const g = ctx.createLinearGradient(0, y, 0, y + h);
-  g.addColorStop(0, '#e8c070');
-  g.addColorStop(0.5, '#b8862e');
-  g.addColorStop(1, '#6e4a14');
+  g.addColorStop(0, '#c4934a'); g.addColorStop(1, '#6a4716');
   ctx.fillStyle = g;
   ctx.fillRect(x0, y, w * ratio, h);
-  // 分成 10 格的刻度
-  ctx.fillStyle = 'rgba(0,0,0,0.5)';
-  for (let i = 1; i < 10; i++) ctx.fillRect(x0 + (w * i) / 10, y, 1, h);
-  // 外框
-  ctx.strokeStyle = '#8a6a3a';
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(x0 - 0.5, y - 0.5, w + 1, h + 1);
+  // 每 10% 一道細刻痕
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  for (let i = 1; i < 10; i++) ctx.fillRect(Math.round(x0 + (w * i) / 10), y, 1, h);
 
   // 文字
   ctx.textAlign = 'center';
-  ctx.font = '600 13px "Microsoft JhengHei", "PingFang TC", sans-serif';
+  ctx.font = '600 11px "Microsoft JhengHei", "PingFang TC", sans-serif';
   const text = isMax
     ? `等級 ${level}（最高等級）`
     : `等級 ${level}　經驗 ${Math.floor(xp)} / ${xpToNext(level)}（${Math.floor(ratio * 100)}%）`;
-  ctx.fillStyle = '#000';
-  ctx.fillText(text, (x0 + x1) / 2 + 1, y - 6 + 1, w);
-  ctx.fillStyle = '#d9b36a';
-  ctx.fillText(text, (x0 + x1) / 2, y - 6, w);
+  ctx.fillStyle = 'rgba(0,0,0,0.9)';
+  ctx.fillText(text, (x0 + x1) / 2 + 1, y - 7 + 1, w);
+  ctx.fillStyle = '#b3a68c';
+  ctx.fillText(text, (x0 + x1) / 2, y - 7, w);
 }
 
-function drawOrb(x, y, value, max, bg, fill) {
-  const r = 34;
+// 生命球、魔力球：玻璃球裡裝著會晃、會流動的液體
+const ORB = {
+  move: false,    // 液體會不會動（false = 靜止：水面平的、紋路和氣泡不動）
+  wave: 1.4,      // 平常水面起伏多高（像素）
+  splash: 7,      // 血量突然變化時，水面多晃多少
+  settle: 1.6,    // 晃動幾秒內平靜下來（越大越快）
+  follow: 4,      // 水位跟上實際數值的快慢
+  flow: 0.35,     // 液體裡流動紋路的明顯程度
+  bubbles: 4,     // 往上浮的小氣泡數量
+  gloss: 0.22,    // 玻璃左上的反光有多亮（0 = 沒有）
+  spot: 0.55,     // 反光裡一個柔和的亮點
+  scale: 0.68,    // 球和石像整體的大小（1 = 原本）
+  edge: 38,       // 球心離螢幕左右邊多遠（像素）
+  bottom: 32,     // 球心離螢幕底部多遠
+  barGap: 74,     // 經驗條兩端讓給球的寬度
+  maxWidth: 640,  // 底部介面（兩顆球加經驗條）最寬多少；螢幕更寬時整組放在中間
+};
+// 底部介面左右兩邊各空多少：手機就貼邊（留瀏海安全區），寬螢幕就把整組擠到中間
+function hudLeft() { return Math.max(SAFE.l, (W - ORB.maxWidth) / 2); }
+function hudRight() { return Math.max(SAFE.r, (W - ORB.maxWidth) / 2); }
+const orbState = {};
+// 球上的石像（tools/render_orb.py 用 Blender 算的）
+// [寬, 高, 球心 x, 球心 y]（介面像素）
+const ORB_FRAME = { seraph: [110.67, 149.33, 55.33, 111], gargoyle: [101.33, 174, 50.67, 135.67] }; // seraph = 跪在生命球上祈禱的天使石像，gargoyle = 蹲在魔力球上的石雕惡魔 // gargoyle = 蹲在球上的石雕惡魔
+const orbFrameArt = {};
+for (const k in ORB_FRAME) { const im = new Image(); im.onload = () => { orbFrameArt[k] = im; }; im.src = 'assets/ui/orb_' + k + '.webp?v=3'; }
+let orbNoise = null;
+function makeOrbNoise() { // 一張柔和的雲狀紋路，疊在液體上慢慢飄，看起來像在翻湧
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), rnd = mulberry32(77);
+  g.fillStyle = 'rgb(128,128,128)'; g.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 70; i++) {
+    const x = rnd() * 128, y = rnd() * 128, r = 8 + rnd() * 26, v = rnd() < 0.5 ? 0 : 255;
+    for (const dx of [-128, 0, 128]) for (const dy of [-128, 0, 128]) { // 四邊接得起來，捲動時才沒有接縫
+      const gr = g.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, r);
+      gr.addColorStop(0, `rgba(${v},${v},${v},0.18)`); gr.addColorStop(1, `rgba(${v},${v},${v},0)`);
+      g.fillStyle = gr; g.fillRect(x + dx - r, y + dy - r, r * 2, r * 2);
+    }
+  }
+  return c;
+}
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function hexRgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+function drawOrb(x, y, value, max, bg, fill, key = fill) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(ORB.scale, ORB.scale); ctx.translate(-x, -y); // 整顆球連石像一起縮放
+  const r = 34, now = performance.now() / 1000;
   const ratio = clamp(value / max, 0, 1);
+  const st = orbState[key] || (orbState[key] = { shown: ratio, wob: 0, t: now, seed: Object.keys(orbState).length * 3.7 });
+  const dt = Math.min(0.1, now - st.t); st.t = now;
+  const before = st.shown;
+  st.shown += (ratio - st.shown) * Math.min(1, dt * ORB.follow);
+  st.wob = Math.min(1, st.wob * Math.exp(-dt * ORB.settle) + Math.abs(ratio - before) * 6); // 突然掉血、回血 → 水面晃起來
+  const c = hexRgb(fill), lite = c.map(v => Math.min(255, v * 1.2 + 10)), deep = c.map(v => v * 0.35);
+  const T = ORB.move ? now + st.seed : st.seed, amp = ORB.move ? ORB.wave + ORB.splash * st.wob : 0;
+  const level = y + r - st.shown * r * 2;
+  const surf = px => level + Math.sin(px * 0.11 + T * 1.7) * amp * 0.6 + Math.sin(px * 0.23 - T * 2.6) * amp * 0.35 + Math.sin(px * 0.05 + T * 0.9) * amp * 0.5;
+
   ctx.fillStyle = bg;
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
   ctx.save();
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip();
-  ctx.fillStyle = fill;
-  ctx.fillRect(x - r, y + r - ratio * r * 2, r * 2, ratio * r * 2);
+  if (st.shown > 0.002) {
+    // 液體：水面是幾道波浪疊起來，越往下越深
+    ctx.beginPath(); ctx.moveTo(x - r, surf(-r));
+    for (let i = -r; i <= r; i += 3) ctx.lineTo(x + i, surf(i));
+    ctx.lineTo(x + r, y + r + 2); ctx.lineTo(x - r, y + r + 2); ctx.closePath();
+    const gr = ctx.createLinearGradient(0, level - 4, 0, y + r);
+    gr.addColorStop(0, `rgb(${lite})`); gr.addColorStop(0.18, `rgb(${c})`); gr.addColorStop(1, `rgb(${deep})`);
+    ctx.fillStyle = gr; ctx.fill();
+    ctx.save(); ctx.clip();
+    // 裡面慢慢翻湧的紋路：兩層往不同方向飄
+    orbNoise = orbNoise || makeOrbNoise();
+    ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = ORB.flow * 2;
+    for (const [sx, sy, sc] of [[6, -4, 1], [-4, -7, 0.7]]) {
+      const ox = ((T * sx) % 128 + 128) % 128, oy = ((T * sy) % 128 + 128) % 128, w = 128 * sc;
+      for (let i = 0; i <= 1; i++) for (let j = 0; j <= 1; j++) ctx.drawImage(orbNoise, x - r - ox * sc + i * w, y - r - oy * sc + j * w, w, w);
+    }
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    // 小氣泡慢慢往上浮
+    for (let i = 0; i < (ORB.move ? ORB.bubbles : 0); i++) {
+      const life = 3 + i * 0.7, u = ((T + i * 1.9) % life) / life;
+      const bx = x + Math.sin(i * 12.9 + st.seed) * r * 0.55 + Math.sin(T * 2 + i) * 1.5, by = y + r - u * (y + r - level + 4);
+      ctx.fillStyle = `rgba(${lite},${0.35 * Math.sin(u * Math.PI)})`;
+      ctx.beginPath(); ctx.arc(bx, by, 1 + (i % 2) * 0.6, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+    // 水面那一條亮線
+    ctx.beginPath(); ctx.moveTo(x - r, surf(-r));
+    for (let i = -r; i <= r; i += 3) ctx.lineTo(x + i, surf(i));
+    ctx.strokeStyle = `rgba(${lite},0.2)`; ctx.lineWidth = 1; ctx.stroke();
+  }
+  // 玻璃球：邊緣暗一點，左上一道弧形反光
+  const vg = ctx.createRadialGradient(x - r * 0.25, y - r * 0.3, r * 0.3, x, y, r);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(0.75, 'rgba(0,0,0,0.12)'); vg.addColorStop(1, 'rgba(0,0,0,0.55)');
+  ctx.fillStyle = vg; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  ctx.beginPath(); ctx.ellipse(x - r * 0.32, y - r * 0.42, r * 0.42, r * 0.2, -0.6, 0, Math.PI * 2);
+  const hg = ctx.createLinearGradient(x - r * 0.6, y - r * 0.7, x - r * 0.1, y - r * 0.2);
+  hg.addColorStop(0, `rgba(255,245,225,${ORB.gloss})`); hg.addColorStop(1, 'rgba(255,245,225,0)');
+  ctx.fillStyle = hg; ctx.fill();
+  const sp = ctx.createRadialGradient(x - r * 0.38, y - r * 0.4, 0, x - r * 0.38, y - r * 0.4, r * 0.16); // 柔和的亮點
+  sp.addColorStop(0, `rgba(255,248,235,${ORB.spot})`); sp.addColorStop(1, 'rgba(255,248,235,0)');
+  ctx.fillStyle = sp; ctx.fillRect(x - r, y - r, r, r);
   ctx.restore();
-  ctx.strokeStyle = '#8a6a3a'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
-  // 數字放在球的正上方，不和球重疊
+  const fr = ORB_FRAME[key], art = orbFrameArt[key];
+  if (fr && art) ctx.drawImage(art, x - fr[2], y - fr[3], fr[0], fr[1]);
+  else { ctx.strokeStyle = '#5e4a33'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke(); } // 外框圖還沒載好
+  ctx.restore();
+  // 數字放在球的正中間（字不跟著縮，才看得清楚）
   const text = `${value} / ${max}`;
   ctx.textAlign = 'center';
-  ctx.font = 'bold 15px "Microsoft JhengHei", "PingFang TC", sans-serif';
+  ctx.font = 'bold 10.5px "Microsoft JhengHei", "PingFang TC", sans-serif';
   ctx.lineJoin = 'round';
   ctx.lineWidth = 3;
   ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-  ctx.strokeText(text, x, y - r - 10);
+  ctx.textBaseline = 'middle';
+  ctx.strokeText(text, x, y);
   ctx.fillStyle = '#e8d2a0';
-  ctx.fillText(text, x, y - r - 10);
+  ctx.fillText(text, x, y);
+  ctx.textBaseline = 'alphabetic';
 }
 
 // ---------- 小工具 ----------
