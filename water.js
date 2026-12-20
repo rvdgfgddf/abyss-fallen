@@ -51,6 +51,7 @@ function waterArea(spr) {
 // 漣漪不是一條線：外圈是反光的亮波峰、裡面跟著暗的波谷，邊緣是軟的，形狀有一點點不規則，
 // 而且只出現在水面上（超出水窪的部分剪掉），不會畫到旁邊的泥土
 const WADE = {
+  on: false,    // 踩水時要不要濺水花、推出水波、發出踩水聲（關掉時是一般腳步聲，但不會揚灰塵）
   rings: 2,     // 一次踩水推出幾道波
   ringSize: 11, // 漣漪擴散到多大
   life: 0.8,    // 多久淡掉（秒）
@@ -85,6 +86,7 @@ function addRipple(p, x, y, size, life, rings, strength, a) {
 function wadeAt(x, y, a) {
   const p = world.puddles && inWater(x, y);
   if (!p) return false;
+  if (!WADE.on) return true;
   // 每一步踩水的力道都不一樣：輕輕踩幾乎不濺，踩重一點才濺起一小片；濺的方向也每次偏一點
   const hard = Math.pow(Math.random(), 1.4) * 1.3;              // 0 ～ 1.3，大部分是輕的
   addRipple(p, x, y, WADE.ringSize * rand(0.75, 1.1) * (0.8 + hard * 0.3), WADE.life * rand(0.85, 1.15), WADE.rings, 0.7 + hard * 0.4, a);

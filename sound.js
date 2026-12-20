@@ -11,7 +11,9 @@ const SOUND = {
   stepFar: 0.5,       // 腳步聽起來多遠（0 = 貼在耳邊像第一人稱，1 = 很遠）：鏡頭在高處往下看，要有點距離
   bonesTail: 0.12,   // 骨頭全部落地後，聲音再留幾秒就收掉
   wade: 0.2,          // 踩到水窪的腳步聲（取代一般腳步）
+  equip: 0.5,         // 打開裝備欄的聲音
   gold: 0.6,          // 怪物掉金幣的聲音（每次都一樣）
+  pickup: 0.5,        // 撿東西的聲音（金幣和所有物品都用這一聲）
   goldFar: 0.3,       // 掉金幣在遠處時，只照一般聲音的幾成變小、變悶（0 = 遠近一樣大，1 = 跟其他聲音一樣）：遠處掉錢也要聽得到
   bones: 0.85,        // 骷髏死掉、骨頭垮下來的音量（骷髏大多在遠處死，要大一點才聽得清楚）
   music: 0.5,         // 背景音樂的音量
@@ -132,8 +134,10 @@ function unlockSound() {
     loadSounds(sound.boom);
     loadSounds('step');
     loadSounds('bones');
-    loadSounds('wade');
+    if (typeof WADE === 'undefined' || WADE.on) loadSounds('wade'); // 踩水聲關掉時就不用載入
+    loadSound('bagopen'); // 打開裝備欄：背包打開、布料翻動（CC0 真實錄音）
     loadSound('gold'); // 掉金幣：固定這一聲（CC0 真實錄音剪的，兩三枚落地）
+    loadSound('pickup'); // 撿東西：抓布的一聲，音調壓低一點（CC0 真實錄音剪的）
     loadSound(MUSIC.name);
   }
   if (sound.ctx.state === 'running') return;
@@ -166,11 +170,11 @@ function playSound(name, x, y, volume, end) { // end = 幾秒後收掉（不填�
   // 一直爆炸就慢慢變小聲，耳朵才不會累；停幾秒後的第一發又是完整的音量
   sound.tired *= Math.exp(-(c.currentTime - sound.tiredAt) / SOUND.rest);
   sound.tiredAt = c.currentTime;
-  const calm = name === 'step' || name === 'wade' || name === 'bones' || name.startsWith('gold') ? 1 : 1 / (1 + SOUND.tire * sound.tired); // 腳步和骷髏垮掉不受爆炸影響
+  const calm = name === 'step' || name === 'wade' || name === 'bones' || name.startsWith('gold') || name === 'pickup' ? 1 : 1 / (1 + SOUND.tire * sound.tired); // 腳步和骷髏垮掉不受爆炸影響
   if (name.startsWith('boom')) sound.tired++;
   const src = c.createBufferSource(), gain = c.createGain();
   src.buffer = sound.buffers[pickSound(name)];
-  src.playbackRate.value = name === 'gold' ? 1 : 1 + (Math.random() * 2 - 1) * SOUND.vary; // 掉金幣固定同一聲，不變音高
+  src.playbackRate.value = name === 'gold' || name === 'pickup' ? 1 : 1 + (Math.random() * 2 - 1) * SOUND.vary; // 掉金幣、撿東西固定同一聲，不變音高
   gain.gain.value = volume * Math.pow(SOUND.farVolume, k) * calm * (0.88 + Math.random() * 0.12);
   // 越遠，低音和高音都越少，聽起來就像在遠處
   const low = c.createBiquadFilter(), high = c.createBiquadFilter();

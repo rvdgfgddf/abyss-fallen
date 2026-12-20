@@ -5,7 +5,7 @@
 
 // ---------- 開發者模式：網址加上 ?dev=1 才會開啟 ----------
 const DEV_MODE = new URLSearchParams(location.search).has('dev');
-const DEV = { god: false, damageMul: 1, speed: 1, damageText: false }; // 無敵、怪物傷害倍率、遊戲速度、顯示傷害數字
+const DEV = { god: false, damageMul: 1, speed: 1, damageText: false, manual: false, outerOnly: DEV_MODE && localStorage.getItem('abyss-fallen-dev-outeronly') === '1', walkLog: null, noMonsters: DEV_MODE && localStorage.getItem('abyss-fallen-dev-nomonsters') === '1' }; // 無敵、怪物傷害倍率、遊戲速度、顯示傷害數字、不生怪（開發模式，會記住）
 
 // ---------- 可調整的數值（想改手感就改這裡） ----------
 const CONFIG = {
@@ -19,14 +19,20 @@ const CONFIG = {
   manaRegen: 10,           // 每秒自動回復多少魔力（越大越好打）
   fireballCost: 15,        // 放一次火球要花多少魔力
 
-  castRange: 260,          // 火球施法距離：怪在這範圍內才放火球，太遠就走過去
+  get castRange() { return this.sightRange * this.castRatio; }, // 火球施法距離：怪進到這麼近才開始打，太遠就走過去（跟著視野變大變小）
+  castRatio: 0.75,         // 施法距離 = 視野的這個比例（比完全清楚的範圍 sightClear 再小一點：開打時怪一定看得很清楚）
+  castKeep: 1.15,          // 已經在打的那隻，退到施法距離的這個倍數外才放手（不然怪在邊緣晃來晃去，法師會走一步停一步）
+  castSee: 0.9,            // 怪站的地方，霧要淡到這麼清楚（1 = 完全沒霧）才開始丟火球；霧的邊緣是不規則的，所以不能只看距離
+  castKeepSee: 0.7,        // 已經在打的那隻，霧濃到比這個還模糊才放手
   closeIn: 0.8,            // 走過去打怪時，要走到施法距離的這個比例內才停下來（不然怪一動就出範圍，變成走一步停一步）
   castCooldown: 0.9,       // 每幾秒放一次火球
+  stuckTime: 0.6,          // 法師想走路卻幾秒沒移動，就算卡住、重新決定要去哪
   fireballSpeed: 380,
   fireballDamage: [19, 26], // 每次傷害在這個範圍內隨機（怪物 40 血，大多兩發打死，偶爾要三發）
   fireballRadius: 50,      // 爆炸範圍
 
-  sightRange: 380,         // 法師的視野：這個距離內的怪才看得到、才打得到，外面是迷霧
+  sightRange: 280,         // 法師的視野：這個距離內的怪才看得到，外面是迷霧（一開始小一點，以後再用裝備或等級變大）
+  sightClear: 0.8,         // 視野的這個比例內完全清楚，再外面到視野邊緣慢慢變淡（也是施法距離）
   seenEnough: 0.75,        // 探索的目的地進到視野的這個比例內，就算看過了（看得到沒怪、沒路），換下一個，不用真的走進去
 
   monsterHp: 40,
@@ -64,12 +70,17 @@ const CONFIG = {
   depthDamage: 2,          // 每深一層，怪物每次多多少傷害
   depthXp: 5,              // 每深一層，每隻怪多多少經驗
 
-  // 金幣：怪物死掉時掉在地上（目前還不能撿）
+  // 金幣：怪物死掉時掉在地上，法師走過去撿
   goldChance: 0.25,        // 掉金幣的機率（0.25 = 大約四隻掉一堆）
-  goldMin: 3,              // 第 1 層一堆最少幾枚
-  goldMax: 12,             // 第 1 層一堆最多幾枚
-  depthGold: 0.3,          // 每深一層，金額多幾成（0.3 = 多三成）
-  goldOnGround: 150,       // 地上最多留幾堆，太多時最舊的消失
+  goldMin: 1,              // 骷髏一堆最少幾枚
+  goldMax: 2,              // 骷髏一堆最多幾枚
+  goldRare: 0.25,          // 多掉 1 枚的機會（0.25 = 掉錢時四次有一次是 2 金幣，其他都是 1 金幣）
+  depthGold: 0,            // 每深一層，金額多幾成（0 = 不管幾層，骷髏都只掉 1～2）
+  goldOnGround: 0,         // 地上最多留幾堆，太多時最舊的消失（0 = 不限）
+  goldLife: 0,             // 金幣掉在地上幾秒後自動消失（0 = 永遠不消失）
+  goldPickup: 16,          // 法師走到離金幣多近就撿起來
+  goldSeek: 1,             // 還沒被怪發現時，會走去撿視野多遠以內的金幣（1 = 整個視野）
+  goldPickPause: 0.2,      // 走到金幣旁邊，先停幾秒才撿起來
   goldToss: 0.55,          // 金幣從怪物身上拋出去，飛幾秒才落地（落地那一下才有聲音）
   goldScale: 0.65,         // 金幣畫多大（1 = 原本的圖）
   goldTossHeight: 34,      // 拋多高（法師大約 75 高）
@@ -87,6 +98,7 @@ let ctx = canvas.getContext('2d'); // 畫水面倒影時會暫時換成另一張
 let mirrored = false;               // 正在畫倒影（倒影不用畫腳下的影子）
 const hud = document.getElementById('hud');
 let golds = []; // 掉在地上的金幣 { x, y, amount, flip, size, t }
+let gold = 0;   // 法師身上的金幣（撿起來的，會存檔；死掉歸零）
 let W = 0, H = 0, DPR = 1;
 let maxDpr = 3; // 畫面最高的細緻度（3 = 跟 iPhone 的螢幕一樣細，草和石碑才不會糊）
 let SAFE = { l: 0, r: 0, b: 0 }; // 手機瀏海、底部橫條佔掉的寬度
@@ -193,13 +205,25 @@ function walkToward(e, tx, ty, step) {
     // 法師轉彎像真的人：身體一秒最多轉 WALK.turnRate（弧度），路線跟著慢慢彎過去；
     // 要轉的角度越大，腳步越慢（掉頭時幾乎停下來轉身，不會原地瞬間翻過去）
     const p = e.heading;
-    if (p) {
+    // 快到目的地了：直接轉向走過去（不然轉彎太慢，會繞著目的地一直轉圈，永遠走不到）
+    if (p && Math.hypot(tx - e.x, ty - e.y) > WALK.arrive) {
       const a = 1 - Math.exp(-step / WALK.smooth), x = p.x + (v.x - p.x) * a, y = p.y + (v.y - p.y) * a; // 路線的小修正先抹平
       const want = Math.hypot(x, y) > 0.2 ? Math.atan2(y, x) : Math.atan2(v.y, v.x), cur = Math.atan2(p.y, p.x);
       const gap = angleGap(want, cur), dt = step / CONFIG.playerSpeed;
-      const h = cur + clamp(gap, -WALK.turnRate * dt, WALK.turnRate * dt);
-      v = { x: Math.cos(h), y: Math.sin(h) };
-      step *= clamp(0.3 + 0.7 * Math.cos(Math.min(Math.PI / 2, Math.abs(gap))), 0.3, 1); // 轉越多走越慢
+      const back = angleGap(Math.atan2(v.y, v.x), cur); // 真正要去的方向（還沒抹平）跟現在差多少：抹平時往回的方向會被抵消掉，所以要另外看
+      if (Math.abs(back) > WALK.pivot) e.pivoting = true;            // 開始原地轉身：轉到差不多對準才邁步
+      else if (Math.abs(back) < WALK.pivotDone) e.pivoting = false;
+      if (e.pivoting) {
+        // 要往回走（轉很大）：停下來原地快速轉身，再直直走過去（不要繞一個小圈）
+        const h = cur + clamp(back, -WALK.pivotRate * dt, WALK.pivotRate * dt);
+        v = { x: Math.cos(h), y: Math.sin(h) };
+        step = 0;
+        if (Math.abs(back) <= WALK.pivotRate * dt) { e.heading = v = { x: Math.cos(cur + back), y: Math.sin(cur + back) }; e.pivoting = false; } // 轉好了：直接對準
+      } else {
+        const h = cur + clamp(gap, -WALK.turnRate * dt, WALK.turnRate * dt);
+        v = { x: Math.cos(h), y: Math.sin(h) };
+        step *= clamp(0.3 + 0.7 * Math.cos(Math.min(Math.PI / 2, Math.abs(gap))), 0.3, 1); // 轉越多走越慢
+      }
     }
     e.heading = v;
   }
@@ -242,10 +266,15 @@ let exploredDirty = true;   // 有新的地方被看到，迷霧圖要重畫
 
 // 離視野邊緣多近：1 = 完全看得到，0 = 看不到，邊緣有一段漸層
 function sightFade(d) {
-  const t = clamp((CONFIG.sightRange - d) / (CONFIG.sightRange * 0.2), 0, 1);
+  const t = clamp((CONFIG.sightRange - d) / (CONFIG.sightRange * (1 - CONFIG.sightClear)), 0, 1);
   return t * t * (3 - 2 * t);
 }
 function sightAlpha(e) { return sightFade(Math.hypot(e.x - player.x, e.y - player.y)); }
+// 畫面上這個位置的霧有多淡：1 = 完全清楚，0 = 整個被霧蓋住（跟 updateSight 畫的視野一樣）
+function clearAt(e) {
+  const d = Math.hypot(e.x - player.x, e.y - player.y);
+  return fogEdge(d, fogNoise(e.x, e.y, performance.now() / 1000), 0.5, 1.1);
+}
 
 // 霧的邊緣不是正圓：用緩慢起伏的數值（-1 ~ 1）讓有些地方凹進來、有些凸出去
 function fogNoise(x, y, t) {
@@ -288,7 +317,7 @@ let level = 1, xp = 0;  // 等級和目前的經驗
 let bestLevel = 1;      // 最高紀錄（硬核模式：死了等級歸零，但紀錄會留著）
 let deathInfo = null;   // 死亡時的資料（顯示在死亡畫面）
 
-// 硬核模式：法師死亡，等級和經驗全部歸零，並且馬上存檔（重新整理也救不回來）
+// 硬核模式：法師死亡，等級、經驗、身上的金幣全部歸零，並且馬上存檔（重新整理也救不回來）
 function onDeath() {
   player.hp = 0;
   gameOver = true;
@@ -297,6 +326,8 @@ function onDeath() {
   if (document.hidden || backlog > 0.5) captureReplay = true;
   level = 1;
   xp = 0;
+  gold = 0; // 身上的金幣也歸零（硬核：死了什麼都沒有）
+  if (typeof showGold === 'function') showGold();
   depth = 1; // 下一世從第 1 層開始
   saveGame();
 }
@@ -389,11 +420,13 @@ const JUMP_TIME = 0.8;  // 跳下去的動作幾秒
 
 function floorSpeed() { return CONFIG.monsterSpeed + CONFIG.depthSpeed * (depth - 1); }
 function floorDamage() { return CONFIG.monsterDamage + CONFIG.depthDamage * (depth - 1); }
-// ---------- 金幣：怪物死掉時有機會掉一堆在地上（目前還不能撿，也不存檔） ----------
+// ---------- 金幣：怪物死掉時有機會掉一堆在地上，法師走過去撿（地上的不存檔，撿起來的存檔） ----------
 function dropGold(x, y, amount) {
   if (amount === undefined) {
     if (Math.random() >= CONFIG.goldChance) return;
-    amount = Math.round(rand(CONFIG.goldMin, CONFIG.goldMax) * (1 + CONFIG.depthGold * (depth - 1)));
+    let n = CONFIG.goldMin; // 從最少開始，每多一枚都要再碰一次運氣：錢越多越難掉
+    while (n < CONFIG.goldMax && Math.random() < CONFIG.goldRare) n++;
+    amount = Math.round(n * (1 + CONFIG.depthGold * (depth - 1)));
   }
   placeGold(x, y, amount, Math.random() < 0.5); // 在怪物死掉的地方直直往上拋、再落回原地
 }
@@ -401,7 +434,7 @@ function dropGold(x, y, amount) {
 function placeGold(x, y, amount, flip, fx = x, fy = y) {
   recordEvent(['gold', x, y, amount, flip, fx, fy]);
   golds.push({ x, y, fx, fy, amount, flip, size: amount < 6 ? 0 : amount < 15 ? 1 : 2, t: time, landed: false }); // 錢越多，堆得越大
-  if (golds.length > CONFIG.goldOnGround) golds.shift();
+  if (CONFIG.goldOnGround && golds.length > CONFIG.goldOnGround) golds.shift();
 }
 // 金幣在空中：u = 飛了幾成（0～1），回傳現在的位置和離地多高
 function goldFlight(g) {
@@ -409,11 +442,33 @@ function goldFlight(g) {
   return { u, x: g.fx + (g.x - g.fx) * u, y: g.fy + (g.y - g.fy) * u,
     z: 10 * (1 - u) + 4 * CONFIG.goldTossHeight * u * (1 - u) }; // 從腰的高度拋出，畫一道弧線
 }
+let goldSweep = 0; // 每 5 秒檢查一次：掉在地上超過 goldLife 的金幣拿掉
 function updateGold() {
+  if (CONFIG.goldLife && (time - goldSweep > 5 || time < goldSweep)) { goldSweep = time; golds = golds.filter(g => time - g.t < CONFIG.goldLife); }
   for (const g of golds) if (g.landed === false && time - g.t >= CONFIG.goldToss) {
     g.landed = true;
     playSound('gold', g.x, g.y, SOUND.gold); // 落地那一下才出聲
   }
+}
+// 把一堆金幣撿起來，加到身上
+function collectGold(g) {
+  const i = golds.indexOf(g);
+  if (i < 0) return;
+  golds.splice(i, 1);
+  gold += g.amount;
+  recordEvent(['goldget', g.x, g.y]);
+  playSound('pickup', g.x, g.y, SOUND.pickup); // 撿東西都用同一聲
+  if (typeof showGold === 'function') showGold();
+}
+// 附近（看得到、沒被卡過）最近的一堆金幣
+function nearestGold() {
+  let best = null, bd = CONFIG.sightRange * CONFIG.goldSeek;
+  for (const g of golds) {
+    if (g.landed === false || (g.skipUntil && time < g.skipUntil)) continue;
+    const d = Math.hypot(g.x - player.x, g.y - player.y);
+    if (d < bd) { bd = d; best = g; }
+  }
+  return best;
 }
 function deathReplay0(frames) { return frames.length ? frames[0].t : Infinity; } // 回放從什麼時候開始
 // 金幣平躺在地上：在所有人腳下，跟地面一樣被火光照亮、被霧遮住
@@ -431,6 +486,21 @@ function drawGold(cam, zoom) {
     ctx.drawImage(sized(a, k), s.sx - a.ax * k, s.sy - a.ay * k, a.w * k, a.h * k);
     if (g.flip) ctx.restore();
   }
+}
+// 落地的金幣上面一直顯示「N 金幣」：半透明黑底、白色字（在夜色和光照之後畫，不會被壓暗）
+function drawGoldLabels(cam, zoom) {
+  const hw = W / 2 / zoom + 40, hh = H / 2 / zoom + 40;
+  ctx.font = '600 9px "Microsoft JhengHei", "PingFang TC", sans-serif'; ctx.textBaseline = 'middle';
+  for (const g of golds) {
+    if (g.landed === false) continue;
+    const s = toScreen(g.x, g.y);
+    if (Math.abs(s.sx - cam.sx) > hw || Math.abs(s.sy - cam.sy) > hh || sightAlpha(g) < 0.3) continue;
+    const txt = g.amount + ' 金幣', w = ctx.measureText(txt).width + 8, h = 13, y = s.sy - 14;
+    ctx.globalAlpha = sightAlpha(g);
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(s.sx - w / 2, y - h / 2, w, h);
+    ctx.fillStyle = '#ffffff'; ctx.fillText(txt, s.sx, y + 0.5);
+  }
+  ctx.globalAlpha = 1; ctx.textBaseline = 'alphabetic';
 }
 // 還在空中的金幣：畫在所有人和植物上面，也不被夜色壓暗（不然很小又很暗，幾乎看不到在飛）
 function drawGoldAir(cam, zoom) {
@@ -512,7 +582,7 @@ function fallPaused() { return intro !== null && intro.t < FALL.name; }
 
 // ---------- 縮放畫面：手機兩指開合，電腦用滑鼠滾輪 ----------
 const ZOOM_KEY = 'abyss-fallen-zoom';
-const ZOOM_MIN = 0.5, ZOOM_MAX = 2; // 可以自由縮放到 2 倍
+const ZOOM_MIN = 0.5, ZOOM_MAX = 1.5; // 最大只能放到 1.5 倍
 let zoomMax = ZOOM_MAX;
 let userZoom = 0; // 玩家調過的縮放；0 = 還沒調過，用預設值
 try { userZoom = clamp(parseFloat(localStorage.getItem(ZOOM_KEY)) || 0, 0, ZOOM_MAX); } catch (e) { /* 讀不到就用預設 */ }
@@ -606,6 +676,425 @@ function findUnexplored(minDist) {
   return best || old;
 }
 
+// ---------- 探索順序：先沿著外圈繞一圈，再探中間，探完再重來 ----------
+// 外圈：離地圖邊 EXPLORE.inset 的一圈（不貼邊），從左邊開始往上、往右、往下、往左（順時針）一個一個點走過去。
+//   繞的時候，外圈外側（靠地圖邊）這一輪還沒看過的死角，順路先走過去看一眼（遠遠已經看到的就不用去）。
+// 中間：外圈繞完後，去這一輪還沒看過的中間地方。都看過了就再繞一圈。
+const EXPLORE = {
+  inset: 0.16,   // 「中間」從離地圖邊多遠開始算（地圖寬的比例）
+  wallCell: 64,  // 貼牆繞外圈時，路線的格子大小（也就是離牆大約多遠）
+  wallGap: 40,
+  inward: 0.31,  // 路線上的點最多往空地中間挪多遠（視野的比例；離牆遠一點，不要太貼邊，但牆邊要在看清楚的範圍 clear 內）
+  clearWant: 12, // 挪到離蕨類這麼多格（WALK.cell）就夠了   // 格子中心離蕨類至少這麼遠，才當成路線上的點
+  arrive: 60,    // 走到外圈的點這麼近，就換下一個點
+  skip: 320,     // 前面這麼近、直直走得到、中間都看過了的點：直接跳過去（看得到沒怪的死路不用走到底）
+  look: 200,     // 最多往前看幾個點
+  backtrack: 2,  // 前面看過的那段沿著圈走，比直接過去遠這麼多倍（再加 200），就直接過去
+  holeMin: 4,    // 中間的蕨類叢至少這麼多格（wallCell）才繞
+  holeUnseen: 0.3, // 蕨類叢旁邊的路，外圈繞完還有這個比例沒看過，才要繞
+  mergeGap: 1,   // 要繞的蕨類叢之間的路，寬度在這個兩倍格數內，就合成一大塊一起繞
+  recent: 90,    // 幾秒內走過的路算「剛走過」
+  recentCost: 4, // 剛走過的路，規劃路線時算成幾倍遠（盡量不馬上走回頭路，除非是死路只能退出來）
+  leftFirst: 0, // 探中間先探左邊：每往右 1 單位，當成多走這麼多
+  planBase: 300,
+  minGain: 12,    // 探中間：站過去至少看得到這麼多格（cell）沒看過的，才值得去 // 探中間挑點時，距離再加這麼多（免得一直挑腳邊只多看一點點的地方）
+  turnCost: 500, // 探中間：往順時針多轉 1 弧度，當成多走這麼遠（越大越照順時針繞，越小越挑近的）
+  inner: 300,    // 中間 = 比外圈再往內多少
+  cell: 96,      // 記錄「這一輪看過沒」的格子大小
+  clear: 0.62,   // 視野的這個比例內算「看清楚」：跟畫面上的霧一致（updateSight 的霧在這裡面清楚度 0.9 以上，再外面就看得到霧了）
+  touch: 90,     // 法師經過路線點這麼近，就算走到那個點了（撿錢、打怪時經過也算）
+  ringArea: 0.5, // 外圈的路線點，四周這麼遠（視野的比例）內都看清楚了，才可以跳過不走
+  seen: 0.64,    // 視野的這個比例內就算看過了（要看清楚，不是霧裡模模糊糊的）
+};
+// 繞外圈的進度：以地圖中心看過去的角度，從左邊（0）開始順時針一圈到 2π
+function ringProgress(x, y) {
+  const a = Math.atan2(y - MAP_SIZE / 2, x - MAP_SIZE / 2) - Math.PI;
+  return ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+}
+// 探索像人一樣靠左走：
+// 外圈：左手貼著地圖外圍的牆走一圈（死路會走進去再退出來）。
+// 中間：繞完外圈，中間還沒看過的蕨類叢（靠得近的合成一大塊），沿外圍順時針繞一圈。
+// 下一輪：走到最近的外圈，從那裡開始再繞（不用走回左邊）。
+// 路線的格子大小 EXPLORE.wallCell，離蕨類夠遠的格子才算走得到
+const WALL_OFF = [[-1, 0], [-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1]]; // 左、左上、上、右上、右、右下、下、左下（順時針）
+function wallGrid() {
+  const C = EXPLORE.wallCell, n = Math.ceil(MAP_SIZE / C), N = n * n, need = EXPLORE.wallGap / WALK.cell;
+  const ok = new Uint8Array(N), pos = new Array(N);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const p = nearestWalkable((i + 0.5) * C, (j + 0.5) * C, C / 2);
+    if (walkable(p.x, p.y) && WALK.open[walkCell(p.x, p.y)] && walkClear(p.x, p.y) >= need) { ok[j * n + i] = 1; pos[j * n + i] = p; }
+  }
+  return { n, ok, pos, used: new Uint8Array(N) }; // used = 已經繞過（和旁邊）的格子
+}
+// 跟 seed 連在一起、還沒繞過的格子
+function wallComponent(w, seed) {
+  const { n } = w, S = new Uint8Array(n * n), q = [seed]; S[seed] = 1;
+  for (let h = 0; h < q.length; h++) {
+    const k = q[h], i = k % n, j = (k - i) / n;
+    for (const [dx, dy] of WALL_OFF) {
+      const a = i + dx, b = j + dy, m = b * n + a;
+      if (a >= 0 && b >= 0 && a < n && b < n && w.ok[m] && !w.used[m] && !S[m]) { S[m] = 1; q.push(m); }
+    }
+  }
+  return S;
+}
+// 下一圈：從法師最近、左邊是牆的格子出發，左手貼牆繞一圈。first = 第一圈（從法師那一排最左邊出發）
+function exploreLap(w, first) {
+  const { n } = w, N = n * n, C = EXPLORE.wallCell;
+  // 離法師最近、還沒繞過的格子 → 它所在的那一塊
+  let seed = -1, bestD = Infinity;
+  for (let k = 0; k < N; k++) if (w.ok[k] && !w.used[k]) { const d = dist(player, w.pos[k]); if (d < bestD) { bestD = d; seed = k; } }
+  if (seed < 0) return null;
+  const S = wallComponent(w, seed);
+  let start = -1;
+  if (first) { // 法師那一排（找不到就往上下找）最左邊的格子：左邊一定是外圍的牆
+    const jp = clamp(Math.floor(player.y / C), 0, n - 1);
+    for (let d = 0; d < n && start < 0; d++) for (const j of [jp - d, jp + d]) {
+      if (j < 0 || j >= n || start >= 0) continue;
+      for (let i = 0; i < n; i++) if (S[j * n + i]) { start = j * n + i; break; }
+    }
+  } else { // 這一塊裡，左邊是牆、離法師最近的格子
+    bestD = Infinity;
+    for (let k = 0; k < N; k++) if (S[k] && (k % n === 0 || !S[k - 1])) { const d = dist(player, w.pos[k]); if (d < bestD) { bestD = d; start = k; } }
+  }
+  // 沿著牆走（Moore 描邊）：從「剛剛是牆的方向」開始順時針找下一個走得到的格子
+  const path = [start];
+  let cur = start, back = 0; // back = 牆在現在這格的哪個方向（一開始是左邊）
+  for (let step = 0; step < N * 4; step++) {
+    const ci = cur % n, cj = (cur - ci) / n;
+    let found = -1, prev = back;
+    for (let t = 1; t <= 8; t++) {
+      const d = (back + t) % 8, a = ci + WALL_OFF[d][0], b = cj + WALL_OFF[d][1];
+      if (a >= 0 && b >= 0 && a < n && b < n && S[b * n + a]) { found = d; break; }
+      prev = d;
+    }
+    if (found < 0) break; // 只有一格
+    const next = (cj + WALL_OFF[found][1]) * n + ci + WALL_OFF[found][0];
+    if (cur === start && path.length > 2 && next === path[1]) break; // 繞回起點，而且要往同一個方向走：一圈完成
+    const wi = WALL_OFF[prev][0] - WALL_OFF[found][0], wj = WALL_OFF[prev][1] - WALL_OFF[found][1];
+    back = WALL_OFF.findIndex(o => o[0] === wi && o[1] === wj);
+    if (back < 0) back = (found + 4) % 8;
+    cur = next;
+    path.push(cur);
+  }
+  const pts = [];
+  for (const k of path) { const p = w.pos[k]; if (!pts.length || pts[pts.length - 1] !== p) pts.push(p); }
+  return pts.map(awayFromWall);
+}
+// 中間的蕨類叢（不連到地圖邊的那些），每一叢的格子
+function holeComps(w) {
+  const { n, ok } = w, N = n * n, seen = new Uint8Array(N), out = [];
+  for (let k0 = 0; k0 < N; k0++) {
+    if (ok[k0] || seen[k0]) continue;
+    const q = [k0]; seen[k0] = 1; let edge = false;
+    for (let h = 0; h < q.length; h++) {
+      const k = q[h], i = k % n, j = (k - i) / n;
+      if (i === 0 || j === 0 || i === n - 1 || j === n - 1) edge = true;
+      for (const [dx, dy] of WALL_OFF) { const a = i + dx, b = j + dy, m = b * n + a; if (a >= 0 && b >= 0 && a < n && b < n && !ok[m] && !seen[m]) { seen[m] = 1; q.push(m); } }
+    }
+    if (!edge && q.length >= EXPLORE.holeMin) out.push(q);
+  }
+  return out;
+}
+// 把一組格子往外擴 r 格（8 個方向）
+function growCells(M, n, r) {
+  const out = new Uint8Array(n * n);
+  for (let k = 0; k < n * n; k++) if (M[k]) { const i = k % n, j = (k - i) / n; for (let b = j - r; b <= j + r; b++) for (let a = i - r; a <= i + r; a++) if (a >= 0 && b >= 0 && a < n && b < n) out[b * n + a] = 1; }
+  return out;
+}
+// 繞外圈之後要繞的中間路線：
+// 1. 每一叢蕨類旁邊（外擴一格）的路，還有 holeUnseen 以上沒看過，才要繞（外圈時就看到的不繞）
+// 2. 要繞的蕨類叢之間的路很窄（mergeGap 格內），就合成一大塊
+// 3. 每一大塊沿著外圍（外擴一格）順時針繞一圈，蕨類在右手邊
+function middleLoops(ex) {
+  const w = ex.wall, { n } = w, N = n * n, C = EXPLORE.cell;
+  if (!w.holeCells) w.holeCells = holeComps(w);
+  const unseenAt = p => !ex.seen[Math.floor(p.y / C) * ex.n + Math.floor(p.x / C)];
+  const M = new Uint8Array(N);
+  for (const cells of w.holeCells) {
+    const H = new Uint8Array(N); for (const k of cells) H[k] = 1;
+    const ring = growCells(H, n, 1); let tot = 0, un = 0;
+    for (let k = 0; k < N; k++) if (ring[k] && !H[k] && w.ok[k]) { tot++; if (unseenAt(w.pos[k])) un++; }
+    if (tot && un / tot >= EXPLORE.holeUnseen) for (const k of cells) M[k] = 1;
+  }
+  // 窄路填起來：往外擴再縮回來（只在要繞的蕨類叢之間）
+  const G = EXPLORE.mergeGap, grown = growCells(M, n, G), closed = new Uint8Array(N);
+  const notGrown = new Uint8Array(N); for (let k = 0; k < N; k++) notGrown[k] = grown[k] ? 0 : 1;
+  const shrink = growCells(notGrown, n, G);
+  for (let k = 0; k < N; k++) closed[k] = M[k] || (grown[k] && !shrink[k]) ? 1 : 0;
+  // 每一大塊
+  const done = new Uint8Array(N), loops = [];
+  for (let k0 = 0; k0 < N; k0++) {
+    if (!closed[k0] || done[k0]) continue;
+    const q = [k0]; done[k0] = 1;
+    for (let h = 0; h < q.length; h++) {
+      const k = q[h], i = k % n, j = (k - i) / n;
+      for (const [dx, dy] of WALL_OFF) { const a = i + dx, b = j + dy, m = b * n + a; if (a >= 0 && b >= 0 && a < n && b < n && closed[m] && !done[m]) { done[m] = 1; q.push(m); } }
+    }
+    const B = new Uint8Array(N); for (const k of q) B[k] = 1;
+    const R1 = growCells(B, n, 1);
+    let start = -1; for (let k = 0; k < N && start < 0; k++) if (R1[k]) start = k;
+    const pts = [];
+    for (const k of mooreTrace(R1, n, start)) {
+      if (B[k]) continue;
+      const p = w.pos[k] || nearestWalkable((k % n + 0.5) * EXPLORE.wallCell, (Math.floor(k / n) + 0.5) * EXPLORE.wallCell, EXPLORE.wallCell);
+      if (!walkable(p.x, p.y) || !WALK.open[walkCell(p.x, p.y)]) continue;
+      if (!pts.length || pts[pts.length - 1] !== p) pts.push(p);
+    }
+    if (pts.length > 2) loops.push(pts.map(awayFromWall));
+  }
+  return loops;
+}
+// 沿著一塊格子的外框走一圈（Moore 描邊），start 的左邊要是外面
+function mooreTrace(S, n, start) {
+  const N = n * n, path = [start];
+  let cur = start, back = 0;
+  for (let step = 0; step < N * 4; step++) {
+    const ci = cur % n, cj = (cur - ci) / n;
+    let found = -1, prev = back;
+    for (let t = 1; t <= 8; t++) {
+      const d = (back + t) % 8, a = ci + WALL_OFF[d][0], b = cj + WALL_OFF[d][1];
+      if (a >= 0 && b >= 0 && a < n && b < n && S[b * n + a]) { found = d; break; }
+      prev = d;
+    }
+    if (found < 0) break;
+    const next = (cj + WALL_OFF[found][1]) * n + ci + WALL_OFF[found][0];
+    if (cur === start && path.length > 2 && next === path[1]) break;
+    const wi = WALL_OFF[prev][0] - WALL_OFF[found][0], wj = WALL_OFF[prev][1] - WALL_OFF[found][1];
+    back = WALL_OFF.findIndex(o => o[0] === wi && o[1] === wj);
+    if (back < 0) back = (found + 4) % 8;
+    cur = next; path.push(cur);
+  }
+  return path;
+}
+// 下一叢要繞的蕨類叢：還有沒看過的地方、離法師最近的那叢；從離法師最近的那一點開始繞
+function nextHole(ex) {
+  const C = EXPLORE.cell, unseenAt = p => !ex.seen[Math.floor(p.y / C) * ex.n + Math.floor(p.x / C)];
+  let best = -1, bestX = Infinity, bestI = 0;
+  ex.holes.forEach((loop, h) => { // 先探左邊：最左邊那塊先繞
+    if (ex.holesDone.has(h) || !loop.some(unseenAt)) return;
+    const x = Math.min(...loop.map(p => p.x));
+    if (x < bestX) { bestX = x; best = h; }
+  });
+  if (best < 0) return null;
+  let bd = Infinity; ex.holes[best].forEach((p, i) => { const d = dist(player, p); if (d < bd) { bd = d; bestI = i; } }); // 從離法師最近的那一點開始繞
+  ex.holesDone.add(best);
+  const loop = ex.holes[best];
+  return loop.slice(bestI).concat(loop.slice(0, bestI), [loop[bestI]]); // 繞完一整圈回到起點
+}
+// 站在 p，視野裡還有幾格（EXPLORE.cell）沒看過
+function middleGain(ex, p) {
+  const r = CONFIG.sightRange * EXPLORE.seen;
+  let g = 0;
+  for (const c of ex.cells) if (!c.skip && !ex.seen[c.k] && Math.abs(c.x - p.x) < r && Math.abs(c.y - p.y) < r && dist(c, p) < r) g++;
+  return g;
+}
+// 探中間：挑一個「站過去能看到最多沒看過的地方、又不會太遠」的點，規劃走過去的路。
+// 剛走過的路（EXPLORE.recent 秒內）要多算 recentCost 倍的距離，所以會盡量繞別的路，不馬上走回頭路。
+// 視野看得到、裡面沒東西的死路，站進去也看不到新東西，不會被挑到
+function planMiddle(ex) {
+  const w = ex.wall, { n } = w, N = n * n, C = EXPLORE.wallCell, r = CONFIG.sightRange * EXPLORE.seen;
+  const U = ex.cells.filter(c => !c.skip && !ex.seen[c.k]);
+  if (!U.length) return null;
+  // 法師所在（附近）的格子
+  let s = -1, sd = Infinity;
+  const pi = Math.floor(player.x / C), pj = Math.floor(player.y / C);
+  for (let b = pj - 2; b <= pj + 2; b++) for (let a = pi - 2; a <= pi + 2; a++) { if (a < 0 || b < 0 || a >= n || b >= n) continue; const k = b * n + a; if (w.ok[k]) { const d = dist(player, w.pos[k]); if (d < sd) { sd = d; s = k; } } }
+  if (s < 0) return null;
+  // 從法師出發，到每一格要走多遠（剛走過的格子算比較遠）
+  const D = new Float32Array(N).fill(Infinity), from = new Int32Array(N).fill(-1), done = new Uint8Array(N);
+  D[s] = 0;
+  for (;;) { // 格子不多（約 60×60），每次挑還沒定下來、最近的那格就好
+    let k = -1, d = Infinity;
+    for (let m = 0; m < N; m++) if (!done[m] && D[m] < d) { d = D[m]; k = m; }
+    if (k < 0) break;
+    done[k] = 1;
+    const i = k % n, j = (k - i) / n;
+    for (const [dx, dy] of WALL_OFF) {
+      const a = i + dx, b = j + dy; if (a < 0 || b < 0 || a >= n || b >= n) continue;
+      const m = b * n + a; if (!w.ok[m]) continue;
+      if (dx && dy && (!w.ok[j * n + a] || !w.ok[b * n + i])) continue; // 斜走不能切牆角
+      const recent = time - ex.walkT[m] < EXPLORE.recent;
+      const nd = d + C * (dx && dy ? 1.414 : 1) * (recent ? EXPLORE.recentCost : 1);
+      if (nd < D[m]) { D[m] = nd; from[m] = k; }
+    }
+  }
+  // 每一格的分數 = 站在那裡看得到幾格沒看過的 ÷（走過去的距離 + 一點）
+  let best = -1, bestS = 0;
+  for (let k = 0; k < N; k++) {
+    if (!w.ok[k] || D[k] === Infinity) continue;
+    const p = w.pos[k];
+    let g = 0; for (const c of U) if (Math.abs(c.x - p.x) < r && Math.abs(c.y - p.y) < r && dist(c, p) < r) g++;
+    if (g < EXPLORE.minGain) continue; // 只看得到一點點沒看過的角落：不特地去
+    const sc = g / (D[k] + EXPLORE.planBase + p.x * EXPLORE.leftFirst); // 越右邊算越遠：先探左邊
+    if (sc > bestS) { bestS = sc; best = k; }
+  }
+  if (best < 0) return null;
+  const path = []; for (let k = best; k !== s && k >= 0; k = from[k]) path.push(w.pos[k]); path.reverse();
+  const pts = path.filter((p, i) => i % 2 === 1 || i === path.length - 1).map(awayFromWall); // 每兩格一個點就夠了
+  return pts.length ? { pts, goal: w.pos[best] } : null;
+}
+// 路線上的點往空地中間挪一點：附近 EXPLORE.inward（乘上視野）內，離蕨類比較遠（最多到 clearWant 格）的位置
+function awayFromWall(p) {
+  const R = EXPLORE.inward * CONFIG.sightRange, want = EXPLORE.clearWant, s = WALK.cell;
+  let best = p, bestC = Math.min(want, walkClear(p.x, p.y)), bestD = 0;
+  for (let dy = -R; dy <= R; dy += s) for (let dx = -R; dx <= R; dx += s) {
+    const d = Math.hypot(dx, dy); if (d > R) continue;
+    const x = p.x + dx, y = p.y + dy;
+    if (!walkable(x, y) || !WALK.open[walkCell(x, y)]) continue;
+    const c = Math.min(want, walkClear(x, y));
+    if (c > bestC || (c === bestC && d < bestD)) { best = { x, y }; bestC = c; bestD = d; }
+  }
+  return best;
+}
+// 從 a 直直走到 b，中間有沒有被蕨類擋住
+function straightWalk(a, b) {
+  const len = dist(a, b), steps = Math.ceil(len / 12);
+  for (let s = 1; s < steps; s++) { const x = a.x + (b.x - a.x) * s / steps, y = a.y + (b.y - a.y) * s / steps; if (!walkable(x, y) || walkClear(x, y) < 1) return false; }
+  return true;
+}
+// 地圖上每一格（EXPLORE.cell）：走得到的話，記下中心點、屬於外側還是中間、繞外圈的進度
+function exploreCells() {
+  const C = EXPLORE.cell, n = Math.ceil(MAP_SIZE / C), lo = MAP_SIZE * EXPLORE.inset + EXPLORE.inner, hi = MAP_SIZE - lo, cells = [];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const p = nearestWalkable((i + 0.5) * C, (j + 0.5) * C, C / 2);
+    if (!walkable(p.x, p.y) || !WALK.open[walkCell(p.x, p.y)]) continue;
+    const middle = p.x > lo && p.x < hi && p.y > lo && p.y < hi;
+    cells.push({ k: j * n + i, x: p.x, y: p.y, middle, prog: ringProgress(p.x, p.y) });
+  }
+  return { n, cells };
+}
+// 視野裡的格子都記成「這一輪看過了」（每一格都呼叫）
+function markSeen() {
+  const ex = player.explore;
+  if (!ex) return;
+  const C = EXPLORE.cell, n = ex.n, r = CONFIG.sightRange * EXPLORE.seen;
+  const i0 = Math.max(0, Math.floor((player.x - r) / C)), i1 = Math.min(n - 1, Math.floor((player.x + r) / C));
+  const j0 = Math.max(0, Math.floor((player.y - r) / C)), j1 = Math.min(n - 1, Math.floor((player.y + r) / C));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    if (Math.hypot((i + 0.5) * C - player.x, (j + 0.5) * C - player.y) < r) ex.seen[j * n + i] = 1;
+  }
+  // 細的「看清楚了」（走路格子 16 一格）：用來判斷某個地方四周是不是都看清楚了
+  const F = WALK.cell, fn = WALK.n, fr = CONFIG.sightRange * EXPLORE.clear, fi = Math.floor(player.x / F), fj = Math.floor(player.y / F), R2 = Math.ceil(fr / F);
+  for (let j = Math.max(0, fj - R2); j <= Math.min(fn - 1, fj + R2); j++) for (let i = Math.max(0, fi - R2); i <= Math.min(fn - 1, fi + R2); i++) {
+    if (((i + 0.5) * F - player.x) ** 2 + ((j + 0.5) * F - player.y) ** 2 < fr * fr) ex.fine[j * fn + i] = 1;
+  }
+  // 走過的路記下時間（之後去別的地方時，剛走過的路要多算距離，盡量不馬上走回頭路）
+  const w = ex.wall, wi = Math.floor(player.x / EXPLORE.wallCell), wj = Math.floor(player.y / EXPLORE.wallCell);
+  for (let b = wj - 1; b <= wj + 1; b++) for (let a = wi - 1; a <= wi + 1; a++) if (a >= 0 && b >= 0 && a < w.n && b < w.n) ex.walkT[b * w.n + a] = time; // 旁邊一格也算走過（平行的路也算）
+  // 前面要走的圈上的點：視野裡看得到的記下來（看得到就不用走過去）
+  // 不管在做什麼（撿錢、打怪），經過前面路線點的旁邊就記下來；從現在要去的點開始，連續經過的點都算走過了
+  // （撿完錢不會再走回去；死路的進去和出來很近，但最裡面沒走到，就不會被跳過）
+  if (!ex.middle && ex.i < ex.ring.length) {
+    const T = EXPLORE.touch;
+    for (let j = ex.i; j < Math.min(ex.ring.length, ex.i + EXPLORE.look); j++) if (Math.abs(ex.ring[j].x - player.x) < T && dist(player, ex.ring[j]) < T) ex.touched[j] = 1;
+    const i0 = ex.i;
+    while (ex.i < ex.ring.length && ex.touched[ex.i]) ex.ringSeen[ex.i++] = 1;
+    if (ex.i !== i0) ex.target = null;
+  }
+  // 路線點本身看得到還不夠：點的四周（到牆邊）都看清楚了，才算看過、可以跳過
+  if (!ex.middle) for (let j = ex.i; j < ex.ring.length; j++) if (!ex.ringSeen[j] && Math.abs(ex.ring[j].x - player.x) < r && dist(player, ex.ring[j]) < r && areaClear(ex, ex.ring[j])) ex.ringSeen[j] = 1;
+}
+// p 四周 ringArea 內可以走的地方，是不是都看清楚了
+function areaClear(ex, p) {
+  const F = WALK.cell, fn = WALK.n, A = EXPLORE.ringArea * CONFIG.sightRange, R2 = Math.ceil(A / F), fi = Math.floor(p.x / F), fj = Math.floor(p.y / F);
+  if (!ex.blk) ex.blk = walkBlocked();
+  for (let j = Math.max(0, fj - R2); j <= Math.min(fn - 1, fj + R2); j++) for (let i = Math.max(0, fi - R2); i <= Math.min(fn - 1, fi + R2); i++) {
+    const k = j * fn + i;
+    if (ex.fine[k] || ex.blk[k] || !WALK.open[k]) continue;
+    if (((i + 0.5) * F - p.x) ** 2 + ((j + 0.5) * F - p.y) ** 2 < A * A) return false;
+  }
+  return true;
+}
+// 換一圈要走的路線
+function setRing(ex, ring) { ex.ring = ring; ex.ringSeen = new Uint8Array(ring.length); ex.touched = new Uint8Array(ring.length); ex.i = 0; }
+// 往前看：前面一段路（例如一條死路，走進去再出來）在視野裡都看過了，而且終點就在旁邊、直直走得到，
+// 就不用走進去，直接跳到終點（裡面有怪或掉東西，打怪、撿東西會自己處理）
+function skipSeenRing(ex) {
+  let k = ex.i;
+  for (let j = ex.i + 1; j < Math.min(ex.ring.length, ex.i + EXPLORE.look); j++) {
+    if (!ex.ringSeen[j]) break;
+    if (dist(player, ex.ring[j]) < EXPLORE.skip && straightWalk(player, ex.ring[j])) k = j;
+  }
+  // 前面一大段剛剛都看過了（例如從死路退出來，要沿著剛走過的路繞回去）：
+  // 沿著圈走比直接過去遠很多，就直接走去下一個還沒看過的點（走最短的路，通常會經過比較久以前走過的地方，怪可能重生了）
+  let j0 = -1, along = 0;
+  for (let j = ex.i + 1; j < Math.min(ex.ring.length, ex.i + EXPLORE.look); j++) {
+    along += dist(ex.ring[j - 1], ex.ring[j]);
+    if (!ex.ringSeen[j]) { j0 = j; break; } // 這一圈還沒看過
+  }
+  if (j0 > k && along > dist(player, ex.ring[j0]) * EXPLORE.backtrack + 200) k = j0;
+  if (k === ex.i) return false;
+  ex.i = k; return true;
+}
+// 打完怪、撿完東西回來探索：不回去原本的目標點（常常已經在身後了），
+// 從現在的位置重新挑：外圈就接最近的那個點往下走，中間就重新規劃
+function resumeExplore() {
+  const ex = player.explore; if (!ex) return;
+  ex.target = null;
+  if (ex.middle) { ex.plan = null; return; }
+  let bi = -1, bd = Infinity;
+  for (let j = ex.i; j < Math.min(ex.ring.length, ex.i + EXPLORE.look); j++) { const d = dist(player, ex.ring[j]); if (d < bd) { bd = d; bi = j; } }
+  if (bi < 0) return;
+  // 從原本的點往前，到身邊最近的點為止：剛剛視野已經看到的點都跳過；還沒看到的（例如死路裡面）還是要去
+  const F = WALK.cell, fn = WALK.n;
+  const looked = p => ex.fine[Math.floor(p.y / F) * fn + Math.floor(p.x / F)];
+  while (ex.i < bi && (looked(ex.ring[ex.i]) || ex.touched[ex.i])) ex.ringSeen[ex.i++] = 1;
+}
+// 現在要去哪裡探索
+function exploreTarget() {
+  let ex = player.explore;
+  if (!ex) {
+    const { n, cells } = exploreCells();
+    const wall = wallGrid();
+    const ring = exploreLap(wall, true) || [];
+    ex = player.explore = { fine: new Uint8Array(WALK.n * WALK.n), walkT: new Float32Array(wall.n * wall.n).fill(-1e9), wall, ring, ringSeen: new Uint8Array(ring.length), touched: new Uint8Array(ring.length), ring0: ring, lap: 0, cells, n, seen: new Uint8Array(n * n), i: 0, middle: false, target: null, until: 0, round: 0 }; // round：已經探索完幾輪；lap：這一輪第幾圈
+    markSeen();
+  }
+  // 走圈的時候每一格都往前看：死路裡面一看得到就折回來
+  if (!ex.middle && ex.target && !ex.target.cell && ex.i < ex.ring.length && skipSeenRing(ex)) { ex.target = ex.ring[ex.i]; ex.until = time + 5 + dist(player, ex.target) / CONFIG.playerSpeed * 2; }
+  const t = ex.target;
+  // 去死角（或中間）：那一格看到了就算到了；去外圈的點：要走到很近
+  const done = !t || time > ex.until || (t.cell ? ex.seen[t.cell.k] : dist(player, t) < EXPLORE.arrive);
+  if (!done) return t;
+  if (t && t.cell && time > ex.until) t.cell.skip = true;   // 走太久還是看不到（走不到）：這一輪不去了
+  if (t && !t.cell && !ex.middle) ex.i++;                    // 外圈這個點走到了（或走太久）：下一個
+  const unseen = () => ex.cells.some(c => !c.skip && !ex.seen[c.k]);
+  // 外圈繞完了：把外圈和旁邊 lapGap 格當成牆，剩下的路再靠左繞一圈（中間那一圈）
+  // 開發模式「只繞外圈」：外圈繞完就當成這一輪看完了，直接從最近的地方再繞一圈
+  const outerDone = DEV.outerOnly && !ex.middle && ex.lap === 0 && ex.i >= ex.ring.length;
+  // 外圈（或中間一塊）繞完了：還有沒看過的地方，就去繞下一塊中間的蕨類叢（最左邊的先）
+  if (!outerDone && !ex.middle && ex.i >= ex.ring.length && unseen()) {
+    if (ex.lap === 0) { ex.holesDone = new Set(); ex.holes = middleLoops(ex); }
+    const loop = nextHole(ex);
+    if (loop) { setRing(ex, loop); ex.lap = 1; }
+  }
+  if (!ex.middle && ex.i >= ex.ring.length) { ex.middle = true; ex.plan = null; }
+  let next = null;
+  if (outerDone) next = null;
+  else if (!ex.middle) {
+    skipSeenRing(ex);
+    next = ex.ring[ex.i];
+  } else {
+    // 中間：照著規劃好的路一點一點走；目的地已經看不到新東西了（或走完了），就重新規劃
+    const plan = ex.plan;
+    if (plan && plan.pts.length && t === plan.pts[0]) plan.pts.shift();
+    if (!plan || !plan.pts.length || middleGain(ex, plan.goal) < EXPLORE.minGain) ex.plan = planMiddle(ex);
+    next = ex.plan && ex.plan.pts[0];
+  }
+  if (!next) { // 整張地圖這一輪都看過了：走到最近的外圈，從那裡開始再靠左繞一輪
+    ex.middle = false; ex.round++; ex.seen.fill(0); ex.fine.fill(0); for (const c of ex.cells) c.skip = false; markSeen();
+    const ring = ex.ring0;
+    let bi = 0, bd = Infinity;
+    for (let i = 0; i < ring.length; i++) { const d = dist(player, ring[i]); if (d < bd) { bd = d; bi = i; } }
+    setRing(ex, ring.slice(bi).concat(ring.slice(0, bi))); ex.lap = 0;
+    next = ex.ring[0] || { x: MAP_SIZE / 2, y: MAP_SIZE / 2 };
+  }
+  ex.target = next;
+  ex.until = time + 5 + dist(player, next) / CONFIG.playerSpeed * 2; // 走太久（走不到）就換下一個
+  return next;
+}
+
 function spawnMonsterAt(x, y, home, pack) {
   ({ x, y } = nearestWalkable(x, y)); // 不要長在蕨類叢裡
   const wobble = Math.random() * 10; // 每隻的節奏和面向都不一樣
@@ -635,6 +1124,7 @@ function findPackSpot(minDist) {
   return best;
 }
 function spawnPack(minDist) {
+  if (DEV.noMonsters) return; // 開發模式把怪物關掉了：不生
   const spot = findPackSpot(minDist);
   if (!spot) return;
   const n = CONFIG.packSizeMin + Math.floor(Math.random() * (CONFIG.packSizeMax - CONFIG.packSizeMin + 1));
@@ -672,9 +1162,9 @@ function recordEvent(ev) {
 function recordFrame() {
   recFrames.push({
     t: time, lv: gameOver && deathInfo ? deathInfo.level : level,
-    p: { x: player.x, y: player.y, hp: player.hp, mana: player.mana, facing: player.facing, walking: player.walking, dir: player.dir, frame: player.frame, hurtFlash: player.hurtFlash },
+    p: { x: player.x, y: player.y, hp: player.hp, mana: player.mana, facing: player.facing, walking: player.walking, dir: player.dir, frame: player.frame, castF: player.castF, hurtFlash: player.hurtFlash },
     m: monsters.filter(m => !m.asleep).map(m => ({ x: m.x, y: m.y, hp: m.hp, maxHp: m.maxHp, flash: m.flash, wobble: m.wobble, dir: m.dir, frame: m.frame })),
-    f: fireballs.map(f => ({ x: f.x, y: f.y, vx: f.vx, vy: f.vy, seed: f.seed, traveled: f.traveled })),
+    f: fireballs.map(f => ({ x: f.x, y: f.y, z0: f.z0, aim: f.aim, vx: f.vx, vy: f.vy, seed: f.seed, traveled: f.traveled })),
     ev: curEvents,
   });
   curEvents = [];
@@ -704,11 +1194,12 @@ function applyFrame(fr) {
 
 function replayEvent(ev) {
   const [type, x, y] = ev;
-  if (type === 'cast') castFx(x, y);
+  if (type === 'cast') castFx(x, y, ev[3]);
   else if (type === 'explode') explodeFx(x, y);
   else if (type === 'chips') emitStoneChips({ x, y });
   else if (type === 'bones') dropBones(x, y, ev[3], ev[4], ev[5]);
   else if (type === 'gold') placeGold(x, y, ev[3], ev[4], ev[5], ev[6]);
+  else if (type === 'goldget') { const i = golds.findIndex(g => g.x === x && g.y === y); if (i >= 0) golds.splice(i, 1); } // 回放：金幣被撿走
   else if (type === 'levelup') levelUpFx(x, y);
   else if (type === 'text') addText(x, y, ev[3], ev[4], ev[5], ev[6], ev[7]);
 }
@@ -954,6 +1445,7 @@ function saveGame() {
     // 玩家正在離開中：記住什麼時候離開的，網頁被手機關掉再打開也能接著算
     away: absence && { ...absence, died: absence.died || gameOver },
     gear,                     // 身上穿的和背包裡的東西
+    gold,                     // 身上的金幣
   };
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) { /* 存不了就算了，不影響遊戲 */ }
 }
@@ -971,6 +1463,7 @@ function loadGame() {
   if (data.hp > 0) player.hp = Math.min(CONFIG.playerHp, data.hp);
   if (data.mana >= 0) player.mana = Math.min(CONFIG.playerMana, data.mana);
   depth = Math.max(1, Math.floor(data.depth) || 1);
+  gold = Math.max(0, Math.floor(data.gold) || 0);
   rateSeconds = Math.max(0, data.rateSeconds || 0);
   rateKills = Math.max(0, data.rateKills || 0);
   // 裝備：只留認得的物品（舊存檔沒有這一項，就用一開始的背包）
@@ -1210,29 +1703,62 @@ function update(dt) {
   const seen = monsters
     .filter(m => dist(player, m) <= CONFIG.sightRange)
     .sort((a, b) => dist(player, a) - dist(player, b));
-  const inRange = seen.filter(m => dist(player, m) <= CONFIG.castRange);
+  // 施法距離內、而且站的地方霧夠淡看得清楚的怪（霧裡模模糊糊的先不打）
+  const inRange = seen.filter(m => dist(player, m) <= CONFIG.castRange && clearAt(m) >= CONFIG.castSee);
   // 施法範圍內最近、而且中間沒有墓碑擋著的那隻
-  const clearShot = inRange.find(m => !blockingGrave(player.x, player.y, m.x, m.y, 6));
+  let clearShot = inRange.find(m => !blockingGrave(player.x, player.y, m.x, m.y, 6));
+  // 正在打的那隻稍微走出施法距離：先繼續打牠，不要馬上走開又停下來
+  const ft = player.fightTarget;
+  if (!clearShot && ft && ft.hp > 0 && monsters.includes(ft) && dist(player, ft) <= CONFIG.castRange * CONFIG.castKeep && clearAt(ft) >= CONFIG.castKeepSee
+    && !blockingGrave(player.x, player.y, ft.x, ft.y, 6)) clearShot = ft;
+  player.fightTarget = clearShot || null;
   // 正在走向某隻怪：決定了就走到夠近再停（怪死了、開始追過來、或有別的怪追到面前就不走了）
-  const c = player.closing;
+  const c = player.closing, x0 = player.x, y0 = player.y;
+  player.goldTarget = null;
   if (c && (c.hp <= 0 || c.state !== 'idle' || dist(player, c) <= CONFIG.castRange * CONFIG.closeIn || dist(player, c) > CONFIG.sightRange
     || inRange.some(m => m.state !== 'idle'))) player.closing = null;
 
-  if (player.closing && !descending) {
+  // 還沒有怪發現法師（看得到的怪都在閒晃）：先撿地上掉的東西，再去打
+  const noticed = seen.some(m => m.state !== 'idle');
+  if (DEV.manual) {
+    // 開發模式：用滑鼠點地面，法師走過去（不自動打怪、撿東西、探索）
+    player.closing = null; player.spot = null; player.cast = null;
+    const to = player.manualTo;
+    if (to && dist(player, to) > 8) {
+      player.facing = walkToward(player, to.x, to.y, CONFIG.playerSpeed * dt);
+      player.walking = true;
+    } else player.manualTo = null;
+    logManualWalk();
+  } else if (!descending && !noticed && (player.goldTarget = nearestGold())) {
+    player.closing = null; player.spot = null;
+    const g = player.goldTarget;
+    if (Math.hypot(g.x - player.x, g.y - player.y) <= CONFIG.goldPickup) {
+      // 走到了：先停一下，才把金幣撿起來
+      if (player.pickTarget !== g) { player.pickTarget = g; player.pickT = 0; }
+      player.pickT += dt;
+      if (player.pickT >= CONFIG.goldPickPause) { collectGold(g); player.pickTarget = null; }
+    } else {
+      player.facing = walkToward(player, g.x, g.y, CONFIG.playerSpeed * dt);
+      player.walking = true;
+    }
+  } else if (player.closing && !descending) {
     player.facing = walkToward(player, player.closing.x, player.closing.y, CONFIG.playerSpeed * dt);
     player.walking = true;
   } else if (clearShot) {
     // 有打得到的怪：站好放火球（魔力不夠就等）
     player.facing = Math.atan2(clearShot.y - player.y, clearShot.x - player.x);
-    if (player.castTimer <= 0 && player.mana >= CONFIG.fireballCost) {
-      castFireball(clearShot);
+    if (player.castTimer <= 0 && player.mana >= CONFIG.fireballCost && !player.cast) {
+      // 有施法動作：先揮魔杖，手伸出去那一刻火球才飛出去（mage.js 的 CAST）
+      if (CAST.on && castArt.ready) player.cast = { t: 0, target: clearShot, fired: false };
+      else castFireball(clearShot);
       player.mana -= CONFIG.fireballCost;
       player.castTimer = CONFIG.castCooldown;
     }
     player.spot = null;
-  } else if (player.spot || inRange.length) {
-    // 範圍內的怪都被墓碑擋住：選一個打得到的位置，決定了就走到底，不要走到一半又改變主意
-    if (!player.spot) player.spot = findFiringSpot(inRange[0]) || findEscapeSpot();
+  } else if (player.spot || inRange.some(m => m.state !== 'idle')) {
+    // 追過來的怪被墓碑擋住：選一個打得到的位置，決定了就走到底，不要走到一半又改變主意
+    // （還在閒晃的怪被擋住就不管牠，繼續探索）
+    if (!player.spot) player.spot = findFiringSpot(inRange.find(m => m.state !== 'idle')) || findEscapeSpot();
     const sp = player.spot;
     sp.timer -= dt;
     player.facing = walkToward(player, sp.x, sp.y, CONFIG.playerSpeed * dt);
@@ -1245,36 +1771,57 @@ function update(dt) {
     player.walking = true;
     player.waypoint = null;
     if (dist(player, world.pit) < world.pit.r + 14) player.jump = dt;
-  } else if (seen.length) {
-    // 看到怪了，但還打不到：走過去
-    const m = seen[0];
-    if (m.state !== 'idle') {
-      // 怪已經發現法師、自己走過來了：站著等牠進入施法距離就好，不用迎上去
-      player.facing = Math.atan2(m.y - player.y, m.x - player.x);
-    } else {
-      player.closing = m;
-      player.facing = walkToward(player, m.x, m.y, CONFIG.playerSpeed * dt);
-      player.walking = true;
-    }
+  } else if (noticed) {
+    // 怪已經發現法師、正走過來：主動迎上去，一進入施法距離就開打（不要呆站著等）
+    const m = seen.find(m => m.state !== 'idle');
+    player.facing = walkToward(player, m.x, m.y, CONFIG.playerSpeed * dt);
+    player.walking = true;
     // 原本要去的地方留著，打完繼續走
   } else {
-    // 什麼都沒看到：在地圖上探索，優先去還沒走過的地方
-    player.waypointTimer -= dt;
-    // 目的地已經在眼前看得清楚了（沒有怪、走過去也沒東西）：不用走進去，直接換下一個
-    if (!player.waypoint || player.waypointTimer <= 0 || dist(player, player.waypoint) < CONFIG.sightRange * CONFIG.seenEnough) {
-      player.waypoint = findUnexplored(350) || { x: MAP_SIZE / 2, y: MAP_SIZE / 2 };
-      player.waypointTimer = 5 + dist(player, player.waypoint) / CONFIG.playerSpeed * 1.5; // 走太久就換一個
-    }
-    const w = player.waypoint;
+    // 探索優先：視野裡還在閒晃的怪不特地走過去打，照原本的路線走。
+    // 路過時怪進了施法距離就停下來打（上面 clearShot 那段），或走太近被牠發現了才打
+    // 在地圖上探索，優先去還沒走過的地方
+    // 剛剛去打怪或撿東西（離開探索超過 0.3 秒）：從現在的位置重新挑探索點，不走回頭
+    if (time - (player.exploreT ?? time) > 0.3) resumeExplore();
+    player.exploreT = time;
+    const w = player.waypoint = exploreTarget();
     player.facing = walkToward(player, w.x, w.y, CONFIG.playerSpeed * dt);
     player.walking = true;
   }
   { const ox = player.x, oy = player.y; pushOutOfGraves(player, 12); stayWalkable(player, ox, oy); }
   player.x = clamp(player.x, 10, MAP_SIZE - 10);
   player.y = clamp(player.y, 10, MAP_SIZE - 10);
+  // 卡住偵測：想走路卻 0.6 秒幾乎沒移動（被墓碑、蕨類擋住）→ 放棄這次要去的地方，重新決定
+  // （要走去的怪打得到就直接放火球；打不到就換一個位置；探索中就換一個目的地）
+  if (player.walking && Math.hypot(player.x - x0, player.y - y0) < CONFIG.playerSpeed * dt * 0.15) player.stuckT = (player.stuckT || 0) + dt;
+  else player.stuckT = 0;
+  if (player.stuckT > CONFIG.stuckTime) {
+    player.stuckT = 0;
+    if (player.closing) { player.stuckOn = player.closing; player.stuckUntil = time + 4; player.closing = null; }
+    if (player.goldTarget) player.goldTarget.skipUntil = time + 20; // 走不過去的金幣：先不管它，等一下再試
+    player.spot = null; player.waypoint = null;
+  }
+  // 施法動作：揮到一半放出火球。一次揮手最多一發：
+  // - 火球還沒出手就要走路（例如目標被上一發打死了）：這次不放，魔力退回，動作停掉
+  // - 出手那一刻目標已經死了：改打旁邊打得到的怪，沒有就不放、魔力退回
+  if (player.cast) {
+    const c = player.cast;
+    c.t += dt;
+    const cancel = () => { player.cast = null; player.mana = Math.min(CONFIG.playerMana, player.mana + CONFIG.fireballCost); player.castTimer = 0; };
+    if (!c.fired && player.walking) cancel();
+    else {
+      if (!c.fired && c.target.hp <= 0 && clearShot) c.target = clearShot;
+      if (!c.fired) player.facing = Math.atan2(c.target.y - player.y, c.target.x - player.x);
+      if (!c.fired && c.t >= CAST.release) {
+        if (c.target.hp > 0) { c.fired = true; castFireball(c.target); } else cancel();
+      }
+      if (player.cast && (c.t >= CAST.time || player.walking)) player.cast = null;
+    }
+  }
   animateMage(dt);
   explore();
   markVisited();
+  markSeen(); // 這一輪探索看過哪裡
   lookForPit();
   player.hurtFlash = Math.max(0, player.hurtFlash - dt);
 
@@ -1413,12 +1960,14 @@ function findEscapeSpot() {
 }
 
 function castFireball(target) {
-  const a = Math.atan2(target.y - player.y, target.x - player.x);
+  // 從法師身體正前方、身體中間的高度發出
   // 怪貼在身上時從更近的地方出手，不然火球一出現就飛過頭，永遠打不到牠
-  const from = Math.min(18, dist(player, target));
+  const toward = Math.atan2(target.y - player.y, target.x - player.x), from = Math.min(18, dist(player, target));
+  const sx = player.x + Math.cos(toward) * from, sy = player.y + Math.sin(toward) * from, z0 = CAST.chest;
+  const a = Math.atan2(target.y - sy, target.x - sx);
   fireballs.push({
-    x: player.x + Math.cos(a) * from,
-    y: player.y + Math.sin(a) * from,
+    x: sx, y: sy, z0,
+    aim: Math.max(30, Math.hypot(target.x - sx, target.y - sy)), // 飛到目標要多遠：火球沿直線從胸前斜斜射向怪物的身體
     vx: Math.cos(a) * CONFIG.fireballSpeed,
     vy: Math.sin(a) * CONFIG.fireballSpeed,
     life: CONFIG.castRange / CONFIG.fireballSpeed + 0.3,
@@ -1426,15 +1975,21 @@ function castFireball(target) {
     seed: Math.random() * 100,
     traveled: 0,
   });
-  castFx(player.x + Math.cos(a) * 18, player.y + Math.sin(a) * 18);
+  castFx(sx, sy, z0);
+}
+// 火球離地多高：從法師胸前沿一條直線射向怪物身體的高度（不會飄），過了目標就維持那個高度
+const FIREBALL_Z = 18;
+function fireballZ(f) {
+  const z0 = f.z0 ?? FIREBALL_Z, k = clamp((f.traveled || 0) / (f.aim || 1), 0, 1);
+  return z0 + (FIREBALL_Z - z0) * k;
 }
 
 // 出手時法杖噴一點火花
-function castFx(x, y) {
-  recordEvent(['cast', x, y]);
+function castFx(x, y, z = 24) {
+  recordEvent(['cast', x, y, z]);
   playSound('cast', x, y, SOUND.cast);
   for (let i = 0; i < 6; i++) {
-    addParticle('fire', x, y, 24, {
+    addParticle('fire', x, y, z, {
       speed: rand(20, 60), vz: rand(10, 40), size: rand(6, 10), life: rand(0.15, 0.3),
     });
   }
@@ -1524,7 +2079,7 @@ function countFor(rate, dt) {
 // 火球飛行時：一點細細的火焰，加上沿路灑下的火星粉塵
 function emitTrail(f, dt) {
   for (let i = countFor(35, dt); i > 0; i--) {
-    addParticle('fire', f.x + rand(-3, 3), f.y + rand(-3, 3), 18 + rand(-3, 3), {
+    addParticle('fire', f.x + rand(-3, 3), f.y + rand(-3, 3), fireballZ(f) + rand(-3, 3), {
       vx: -f.vx * 0.08 + rand(-15, 15), vy: -f.vy * 0.08 + rand(-15, 15),
       vz: rand(5, 20), size: rand(6, 9), life: rand(0.15, 0.25),
     });
@@ -1532,7 +2087,7 @@ function emitTrail(f, dt) {
   for (let i = countFor(90, dt); i > 0; i--) {
     const back = rand(0, 40); // 灑在光束後方
     const sp = Math.hypot(f.vx, f.vy) || 1;
-    addParticle('ember', f.x - f.vx / sp * back + rand(-5, 5), f.y - f.vy / sp * back + rand(-5, 5), 18 + rand(-6, 6), {
+    addParticle('ember', f.x - f.vx / sp * back + rand(-5, 5), f.y - f.vy / sp * back + rand(-5, 5), fireballZ({ z0: f.z0, aim: f.aim, traveled: f.traveled - back }) + rand(-6, 6), {
       vx: rand(-20, 20), vy: rand(-20, 20), vz: rand(-15, 15),
       size: rand(1, 2), life: rand(0.35, 0.8), drag: 0.93,
     });
@@ -1864,13 +2419,14 @@ function drawScene() {
     const N = 16;
     for (let i = N; i >= 1; i--) {
       const t = i / N; // 0 = 頭，1 = 尾
-      const x = f.x - dx * L * t, y = f.y - dy * L * t;
-      drawSprite(SPRITE.orange, x, y, 18, (19 - 13 * t) * flick, 0.55 * (1 - t));
-      drawSprite(SPRITE.yellow, x, y, 18, (10 - 7 * t) * flick, 0.85 * (1 - t));
+      const x = f.x - dx * L * t, y = f.y - dy * L * t, z = fireballZ({ z0: f.z0, aim: f.aim, traveled: (f.traveled || 0) - L * t });
+      drawSprite(SPRITE.orange, x, y, z, (19 - 13 * t) * flick, 0.55 * (1 - t));
+      drawSprite(SPRITE.yellow, x, y, z, (10 - 7 * t) * flick, 0.85 * (1 - t));
     }
-    drawSprite(SPRITE.orange, f.x, f.y, 18, 26 * flick, 0.75);
-    drawSprite(SPRITE.yellow, f.x, f.y, 18, 14 * flick, 1);
-    drawSprite(SPRITE.white, f.x, f.y, 18, 8, 1);
+    const z = fireballZ(f);
+    drawSprite(SPRITE.orange, f.x, f.y, z, 26 * flick, 0.75);
+    drawSprite(SPRITE.yellow, f.x, f.y, z, 14 * flick, 1);
+    drawSprite(SPRITE.white, f.x, f.y, z, 8, 1);
   }
 
   // 怪物的紅眼（法師旁邊原本那團火光拿掉了：法師是真的角色了，手上不再浮著一顆光點）
@@ -1889,6 +2445,7 @@ function drawScene() {
     drawMonsterHpBar(m);
   }
   ctx.textAlign = 'center';
+  drawGoldLabels(cam, zoom); // 地上金幣的「1 金幣」標籤
   for (const t of texts) {
     if (sightAlpha(t) < 0.3) continue; // 迷霧裡的字不顯示
     const s = toScreen(t.x, t.y);
@@ -2520,9 +3077,49 @@ function hudRight() { return Math.max(SAFE.r, (W - ORB.maxWidth) / 2); }
 const orbState = {};
 // 球上的石像（tools/render_orb.py 用 Blender 算的）
 // [寬, 高, 球心 x, 球心 y]（介面像素）
-const ORB_FRAME = { seraph: [110.67, 149.33, 55.33, 111], gargoyle: [101.33, 174, 50.67, 135.67] }; // seraph = 跪在生命球上祈禱的天使石像，gargoyle = 蹲在魔力球上的石雕惡魔 // gargoyle = 蹲在球上的石雕惡魔
+const ORB_FRAME = { seraph: [110.67, 152, 55.33, 113.67], seraphoff: [110.67, 149.33, 55.33, 111], gargoyle: [101.33, 174, 50.67, 135.67], gargoyleoff: [101.33, 174, 50.67, 135.67] }; // seraph = 跪在生命球上祈禱的天使石像，gargoyle = 蹲在魔力球上的石雕惡魔 // gargoyle = 蹲在球上的石雕惡魔
 const orbFrameArt = {};
-for (const k in ORB_FRAME) { const im = new Image(); im.onload = () => { orbFrameArt[k] = im; }; im.src = 'assets/ui/orb_' + k + '.webp?v=3'; }
+for (const k in ORB_FRAME) { const im = new Image(); im.onload = () => { orbFrameArt[k] = im; }; im.src = 'assets/ui/orb_' + k + '.webp?v=15'; }
+// 石像的燈光：點一下天使開關頭上的光環，點一下惡魔開關發光的眼睛（記在瀏覽器裡，下次打開還是一樣）
+const LIGHT_KEY = { seraph: 'abyss-fallen-halo', gargoyle: 'abyss-fallen-eyes' };
+const statueLit = { seraph: true, gargoyle: true };
+for (const k in LIGHT_KEY) try { statueLit[k] = localStorage.getItem(LIGHT_KEY[k]) !== 'off'; } catch (e) { /* 讀不到就用預設：開 */ }
+const orbRects = {}; // 每顆球連石像在螢幕上的範圍（畫的時候記下來，點擊時用）
+function orbHit(key, px, py) {
+  const r = orbRects[key];
+  return r && px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1;
+}
+// 開發模式：點地面讓法師走過去（點一下就變成手動，自動打怪和探索停掉；開發面板可以切回自動）
+function manualClick(e) {
+  if (!DEV_MODE || gameOver || replaying || entering || intro || player.jump) return;
+  for (const k in LIGHT_KEY) if (orbHit(k, e.clientX, e.clientY)) return; // 點的是石像
+  const sx = (e.clientX - camT.ox) / camT.s, sy = (e.clientY - camT.oy) / camT.s; // 畫面 → 等角座標 → 地面
+  const x = clamp(sy + sx / 2, 10, MAP_SIZE - 10), y = clamp(sy - sx / 2, 10, MAP_SIZE - 10);
+  player.manualTo = nearestWalkable(x, y, 200);
+  if (!DEV.manual) { DEV.manual = true; if (window.showManual) showManual(); }
+}
+// 手動走的路線記下來（存在瀏覽器，給 Claude 看）：每 0.25 秒記一點
+const WALK_LOG_KEY = 'abyss-fallen-dev-walklog';
+let walkLogAt = 0, walkLogSaved = 0;
+function logManualWalk() {
+  if (!DEV.walkLog || DEV.walkLog.seed !== world.seed) {
+    try { DEV.walkLog = JSON.parse(localStorage.getItem(WALK_LOG_KEY + ':' + world.seed)); } catch (err) { DEV.walkLog = null; } // 每張地圖各記一份，換地圖不會蓋掉
+    if (!DEV.walkLog || DEV.walkLog.seed !== world.seed) DEV.walkLog = { seed: world.seed, pts: [] }; // 換了地圖：重新記
+  }
+  if (time - walkLogAt < 0.25) return;
+  walkLogAt = time;
+  const pts = DEV.walkLog.pts, last = pts[pts.length - 1];
+  if (!last || Math.hypot(last[0] - player.x, last[1] - player.y) > 4) pts.push([Math.round(player.x), Math.round(player.y)]);
+  if (performance.now() - walkLogSaved > 2000) { walkLogSaved = performance.now(); try { const j = JSON.stringify(DEV.walkLog); localStorage.setItem(WALK_LOG_KEY + ':' + world.seed, j); localStorage.setItem(WALK_LOG_KEY, j); } catch (err) { /* 存不了就算了 */ } }
+}
+canvas.addEventListener('click', e => {
+  manualClick(e);
+  for (const k in LIGHT_KEY) {
+    if (!orbHit(k, e.clientX, e.clientY)) continue;
+    statueLit[k] = !statueLit[k];
+    try { localStorage.setItem(LIGHT_KEY[k], statueLit[k] ? 'on' : 'off'); } catch (err) { /* 存不了就只有這次有效 */ }
+  }
+});
 let orbNoise = null;
 function makeOrbNoise() { // 一張柔和的雲狀紋路，疊在液體上慢慢飄，看起來像在翻湧
   const c = document.createElement('canvas'); c.width = c.height = 128;
@@ -2600,7 +3197,9 @@ function drawOrb(x, y, value, max, bg, fill, key = fill) {
   sp.addColorStop(0, `rgba(255,248,235,${ORB.spot})`); sp.addColorStop(1, 'rgba(255,248,235,0)');
   ctx.fillStyle = sp; ctx.fillRect(x - r, y - r, r, r);
   ctx.restore();
-  const fr = ORB_FRAME[key], art = orbFrameArt[key];
+  const off = key in statueLit && !statueLit[key] && orbFrameArt[key + 'off'] ? key + 'off' : key; // 燈關掉時換成沒發光的那張
+  const fr = ORB_FRAME[off], art = orbFrameArt[off];
+  if (fr) orbRects[key] = { x0: x - fr[2] * ORB.scale, x1: x + (fr[0] - fr[2]) * ORB.scale, y0: y - fr[3] * ORB.scale, y1: y + (fr[1] - fr[3]) * ORB.scale };
   if (fr && art) ctx.drawImage(art, x - fr[2], y - fr[3], fr[0], fr[1]);
   else { ctx.strokeStyle = '#5e4a33'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke(); } // 外框圖還沒載好
   ctx.restore();

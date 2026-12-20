@@ -4,10 +4,10 @@
 // ============================================================
 // 法師的圖：8 個方向，每個方向一張，前 16 格走路、最後 1 格站著
 const MAGE = {
-  version: '?v=9',  // 圖有重算就加一
+  version: '?v=11',  // 圖有重算就加一
   walkFrames: 16,
   stride: 82,       // 走完左右各一步，前進多少距離（跟圖對得上，腳才不會滑）
-  turnSpeed: 4.5,   // 轉身多快（弧度／秒；站著轉向怪物時用，太快會像瞬間翻過去）
+  turnSpeed: 16,    // 轉身多快（弧度／秒；掉頭約 0.2 秒，太快會像瞬間翻過去）
   footDown: [5, 13], // 第幾格是腳踩下去的時候（發出腳步聲）
 };
 const mageArt = { body: [], sil: [], ready: false, shadow: [], shadowReady: false };
@@ -33,6 +33,31 @@ const mageArt = { body: [], sil: [], ready: false, shadow: [], shadowReady: fals
     }, () => {}, 'hero', MAGE.version);
   }
 })();
+// ---------- 施法：放火球時右手往前揮一下魔杖（上半身動作，腳站著不動） ----------
+const CAST = {
+  on: true,       // 要不要播施法動作（關掉 = 像以前一樣，一決定就馬上放火球，身體不動）
+  frames: 24,     // 圖有幾格
+  time: 0.9,      // 整個動作幾秒（跟 Mixamo 原本的速度差不多，太快會一格一格跳）
+  release: 0.55,  // 動作開始後幾秒火球飛出去（手伸最直、魔杖指向前方的那一刻）
+  chest: 34,      // 火球從身體中間多高的地方發出（法師大約 76 高）
+};
+const castArt = { body: [], wand: [], shadow: [], wandShadow: [], ready: false };
+(function loadCast() {
+  let left = 32; // 四層都載好才播，免得身體和魔杖對不上
+  const done = () => { if (--left === 0) castArt.ready = true; };
+  for (let d = 0; d < 8; d++) {
+    loadArt('magecast' + d, c => { castArt.body[d] = c; done(); }, () => {}, 'hero', MAGE.version);
+    loadArt('wandcast' + d, c => { castArt.wand[d] = c; done(); }, () => {}, 'hero', MAGE.version);
+    loadArt('magecastshadow' + d, c => { castArt.shadow[d] = c; done(); }, () => {}, 'hero', MAGE.version);
+    loadArt('wandcastshadow' + d, c => { castArt.wandShadow[d] = c; done(); }, () => {}, 'hero', MAGE.version);
+  }
+})();
+// 現在是施法動作的第幾格（沒在施法、或圖還沒載好就是 null）
+function castCell() {
+  return player.castF != null && castArt.ready ? player.castF : null;
+}
+const holdingWand = () => Object.values(gear.worn).includes('wand');
+
 // ---------- 裝備：穿在身上的東西是另外一層圖，畫在身體上面 ----------
 // 每種物品：名稱、穿在哪個部位、在背包裡占幾格（寬, 高）、身上那層圖的名字
 const ITEMS = {
@@ -82,14 +107,20 @@ function wornPose() {
 }
 // 畫法師的身體（拿魔杖時換成拿魔杖的走路圖）
 function drawMageBody(g, dir, frame, x, y) {
+  const cf = castCell();
+  if (cf != null) return drawSheetCell(g, castArt.body[dir], MAGE_ART.magecast[dir], MAGE_ART.scale, cf, x, y);
   const p = wornPose();
   if (p) drawSheetCell(g, p.art.pose[dir], MAGE_ART[p.name][dir], MAGE_ART.scale, frame, x, y);
   else drawMageCell(g, mageArt.body[dir], dir, frame, x, y);
 }
 function drawGearLayers(g, dir, frame, x, y) {
+  const cf = castCell();
+  if (cf != null) { if (holdingWand()) drawSheetCell(g, castArt.wand[dir], MAGE_ART.wandcast[dir], MAGE_ART.scale, cf, x, y); return; }
   for (const layer of wornLayers()) drawSheetCell(g, gearArt[layer].body[dir], MAGE_ART[layer][dir], MAGE_ART.scale, frame, x, y);
 }
 function drawGearShadows(g, dir, frame, x, y) {
+  const cf = castCell();
+  if (cf != null) { if (holdingWand()) drawSheetCell(g, castArt.wandShadow[dir], MAGE_ART.wandcastShadow[dir], 1, cf, x, y); return; }
   for (const layer of wornLayers()) drawSheetCell(g, gearArt[layer].shadow[dir], MAGE_ART[layer + 'Shadow'][dir], 1, frame, x, y);
 }
 
@@ -129,6 +160,8 @@ function animateMage(dt) {
   } else {
     player.frame = MAGE.walkFrames; // 站著
   }
+  // 施法動作走到第幾格
+  player.castF = player.cast ? Math.min(CAST.frames - 1, Math.floor(player.cast.t / CAST.time * CAST.frames)) : null;
 }
 
 // 角色調色：算出來的角色比地面亮、顏色乾淨，看起來像貼上去的。畫上去之前先壓暗一點、染一點霧的顏色，
@@ -266,7 +299,8 @@ function footPos(which) {
 // 一步踩下去：踩到水窪就濺水（water.js），不然偶爾揚一點灰塵
 function footStep(which) {
   const f = footPos(which);
-  if (typeof wadeAt === 'function' && wadeAt(f.x, f.y, f.a)) { playSound('wade', player.x, player.y, SOUND.wade); return; }
+  // 踩在水裡：不揚灰塵；踩水的聲音跟著 WADE.on（關掉時就是一般腳步聲）
+  if (typeof wadeAt === 'function' && wadeAt(f.x, f.y, f.a)) { if (WADE.on) playSound('wade', player.x, player.y, SOUND.wade); else playSound('step', player.x, player.y, SOUND.step); return; }
   playSound('step', player.x, player.y, SOUND.step);
   stepDust(f);
 }
@@ -302,6 +336,8 @@ function drawStepDust(p) {
 
 // 畫法師某一格的影子（x, y = 腳底）
 function drawMageShadow(g, dir, frame, x, y) {
+  const cf = castCell();
+  if (cf != null) return drawSheetCell(g, castArt.shadow[dir], MAGE_ART.magecastShadow[dir], 1, cf, x, y);
   const p = wornPose();
   if (p) return drawSheetCell(g, p.art.poseShadow[dir], MAGE_ART[p.name + 'Shadow'][dir], 1, frame, x, y);
   const [w, h, ax, ay] = MAGE_ART.shadowBox[dir], cols = MAGE_ART.cols;
@@ -312,8 +348,12 @@ const MAGE_ART = {
   scale: 3, cols: 6,
   box: [[34,88,18,76],[49,86,22,76],[57,83,26,76],[47,86,21,77],[34,88,16,77],[49,87,27,78],[57,84,31,78],[47,86,26,77]],
   wand: [[11,16,17,36],[25,15,14,33],[33,13,6,34],[24,18,-4,44],[11,18,-7,48],[25,18,11,53],[21,17,26,47],[23,19,28,44]],
-  wandShadow: [[245,102,15,80],[251,104,21,80],[253,101,23,80],[250,99,20,80],[243,94,13,80],[251,92,21,80],[255,89,25,80],[254,96,24,80]],
-  magewand: [[36,88,19,76],[47,86,23,76],[55,83,25,76],[49,85,23,76],[36,87,17,77],[47,86,24,76],[55,82,30,76],[49,85,26,76]], // 拿魔杖時的身體：右手擺小、上身晃小、左手自然半握
-  magewandShadow: [[246,109,16,80],[251,109,21,80],[253,108,23,80],[252,108,22,80],[243,108,13,80],[252,108,22,80],[258,108,28,80],[254,108,24,80]],
+  wandShadow: [[245,102,15,80],[249,104,19,80],[253,101,23,80],[250,99,20,80],[243,94,13,80],[251,92,21,80],[257,89,27,80],[252,96,22,80]],
+  magewand: [[36,88,19,76],[46,86,22,76],[57,83,26,76],[46,85,21,76],[36,88,17,77],[46,85,24,76],[57,82,31,76],[46,85,25,76]], // 拿魔杖時的身體：右手擺小、上身晃小、左手自然半握；腳跟空手走路一模一樣
+  magewandShadow: [[246,109,16,80],[249,109,19,80],[253,108,23,80],[251,108,21,80],[243,108,13,80],[252,108,22,80],[259,108,29,80],[253,108,23,80]],
+  magecast: [[60,79,31,76],[69,82,36,76],[71,84,28,77],[68,83,29,78],[60,86,29,82],[69,90,33,85],[71,88,43,82],[68,85,39,79]], // 施法：24 格
+  wandcast: [[52,55,39,77],[79,52,37,70],[73,57,24,74],[45,71,3,89],[52,66,13,94],[79,59,42,98],[73,55,49,91],[36,57,42,85]],
+  magecastShadow: [[246,122,16,80],[241,121,11,80],[240,117,10,80],[242,117,12,80],[244,112,14,80],[245,111,15,80],[240,112,10,80],[245,117,15,80]],
+  wandcastShadow: [[245,108,15,80],[241,105,11,80],[240,105,10,80],[241,101,11,80],[244,102,14,80],[244,93,14,80],[241,93,11,80],[245,102,15,80]],
   shadowBox: [[246,109,16,80],[249,109,19,80],[253,109,23,80],[251,109,21,80],[243,108,13,80],[252,108,22,80],[259,108,29,80],[253,109,23,80]], // 影子：1 倍
 };

@@ -6,7 +6,8 @@
 import os, sys, subprocess
 HERE = os.path.dirname(os.path.abspath(__file__))
 A = sys.argv[sys.argv.index('--') + 1:]
-TMP = A[0]; WHICH = [a for a in A[1:] if a in ('angel', 'demon', 'gargoyle', 'seraph')] or ['angel', 'demon']
+TMP = A[0]; WHICH = [a for a in A[1:] if a in ('angel', 'demon', 'gargoyle', 'seraph', 'seraphoff', 'gargoyleoff')] or ['angel', 'demon']
+HALO_OFF = EYES_OFF = False   # gargoyleoff = 惡魔眼睛沒有發光的版本； seraphoff = 天使光環沒有發光的版本（遊戲裡點一下天使可以開關）
 SAMPLES = next((int(a) for a in A[1:] if a.isdigit()), 160)
 sys.argv = ['x', '--', TMP]
 exec(open(os.path.join(HERE, 'render_map.py'), encoding='utf-8').read().split('# ---------- 清單 ----------')[0])
@@ -202,7 +203,7 @@ def gargoyle():
         tube(st, [p3(s * 3.5, 83, -27), p3(s * 3.2, 78, -28)], [1, .03], 1.3)     # 獠牙
         tube(st, [p3(s * 14, 85, -6), p3(s * 20, 96, -2)], [1, .02], 2.6)          # 肩上的尖刺
         bpy.ops.mesh.primitive_uv_sphere_add(radius=1.5 * U, location=P(s * 3.8, 89.5, -25.5))   # 發紅光的眼睛
-        bpy.context.object.data.materials.append(EYE)
+        bpy.context.object.data.materials.append(st if EYES_OFF else EYE)   # 眼睛關掉：普通的石頭
         tube(st, [p3(s * 9, 92, -19), p3(s * 14, 94, -18), p3(s * 17, 95, -16)], [1, .5, .03], 1.6)       # 耳朵尖
         # 翅膀：從背上往上舉，再往外、往下收
         bone = [p3(s * 10, 80, 8), p3(s * 22, 100, 12), p3(s * 34, 112, 14), p3(s * 44, 108, 14)]
@@ -252,7 +253,34 @@ def angel_statue():
         m.cap((s * 13, 66, -12), (s * 2.2, 76, -19), 3.6)          # 前臂往中間抬到胸前
         m.ell((s * 1.6, 81, -20), 1, 2, 2.4, 6)                    # 雙手合十
         m.ell((s * 15, 63, -12), 1, 5, 5, 5)                       # 袖口垂下來
-    halo = ring(st, 10, 1.3); halo.location = P(0, 100, 2); halo.rotation_euler = (math.radians(70), 0, 0)  # 頭後的光環
+    if HALO_OFF:   # 光環關掉：一圈普通的石頭
+        halo = ring(st, 10, 1.3); halo.location = P(0, 100, 2); halo.rotation_euler = (math.radians(70), 0, 0)
+    else:
+        GW = float(os.environ.get('HALO_GW', '5'))   # 光環外圍橘紅光的寬度
+        hm = Mat('halo'); HALO = hm.finish((1, .2, .05), .5)   # 光環：跟惡魔眼睛一模一樣的發光材質（左右對稱）
+        hm.bsdf.inputs['Emission Color'].default_value = tuple(float(x) for x in os.environ.get('HALO_COL', '1,.42,.05').split(',')) + (1,)   # 調成惡魔眼睛看起來的平均顏色（眼睛很小，大多是偏橘的過渡色）
+        nt = hm.m.node_tree if hasattr(hm, 'm') else HALO.node_tree   # 亮度：正對鏡頭的中間最亮（接近白），往邊緣變暗 → 邊緣是細細的橘紅色，跟眼睛一樣
+        lw = nt.nodes.new('ShaderNodeLayerWeight'); lw.inputs['Blend'].default_value = .5
+        pw = nt.nodes.new('ShaderNodeMath'); pw.operation = 'POWER'; pw.inputs[1].default_value = float(os.environ.get('HALO_POW', '1'))
+        mul = nt.nodes.new('ShaderNodeMath'); mul.operation = 'MULTIPLY_ADD'; mul.inputs[1].default_value = float(os.environ.get('HALO_K', '1')); mul.inputs[2].default_value = .2
+        inv = nt.nodes.new('ShaderNodeMath'); inv.operation = 'SUBTRACT'; inv.inputs[0].default_value = 1
+        nt.links.new(lw.outputs['Facing'], inv.inputs[1]); nt.links.new(inv.outputs[0], pw.inputs[0]); nt.links.new(pw.outputs[0], mul.inputs[0]); nt.links.new(mul.outputs[0], hm.bsdf.inputs['Emission Strength'])
+        halo = ring(HALO, 10, 1.3); halo.location = P(0, 100, 2); halo.rotation_euler = (math.radians(70), 0, 0)  # 頭後的光環
+        halo.visible_diffuse = halo.visible_glossy = halo.visible_transmission = halo.visible_shadow = False   # 光環只給鏡頭看，不照亮翅膀和頭
+        # 光環後面一片橘紅色的光：亮圈擋住的地方看不到，只在亮圈外面露出一圈橘紅（跟惡魔眼睛周圍的光一樣）
+        bpy.ops.mesh.primitive_circle_add(vertices=96, radius=(10 + GW) * U, fill_type='TRIFAN'); ag = bpy.context.object   # 一整片圓盤，中間透明
+        ag.location = halo.location + Vector((0, 1.6 * U, 0)); ag.rotation_euler = halo.rotation_euler
+        gm = bpy.data.materials.new('haloglow'); gm.use_nodes = True; nt2 = gm.node_tree; nt2.nodes.clear()
+        o2 = nt2.nodes.new('ShaderNodeOutputMaterial'); mx = nt2.nodes.new('ShaderNodeMixShader'); tr = nt2.nodes.new('ShaderNodeBsdfTransparent')
+        em2 = nt2.nodes.new('ShaderNodeEmission'); em2.inputs['Color'].default_value = (1, .26, .02, 1); em2.inputs['Strength'].default_value = float(os.environ.get('HALO_GLOW', '2.6'))
+        tc = nt2.nodes.new('ShaderNodeTexCoord'); ln = nt2.nodes.new('ShaderNodeVectorMath'); ln.operation = 'LENGTH'
+        d = nt2.nodes.new('ShaderNodeMath'); d.operation = 'SUBTRACT'; d.inputs[1].default_value = 10 * U
+        ab = nt2.nodes.new('ShaderNodeMath'); ab.operation = 'ABSOLUTE'
+        k = nt2.nodes.new('ShaderNodeMath'); k.operation = 'MULTIPLY_ADD'; k.inputs[1].default_value = -1 / (GW * U); k.inputs[2].default_value = 1; k.use_clamp = True
+        sq = nt2.nodes.new('ShaderNodeMath'); sq.operation = 'POWER'; sq.inputs[1].default_value = float(os.environ.get('HALO_FALL', '1.6'))
+        for a, b in ((tc.outputs['Object'], ln.inputs[0]), (ln.outputs['Value'], d.inputs[0]), (d.outputs[0], ab.inputs[0]), (ab.outputs[0], k.inputs[0]), (k.outputs[0], sq.inputs[0]),
+                     (sq.outputs[0], mx.inputs[0]), (tr.outputs[0], mx.inputs[1]), (em2.outputs[0], mx.inputs[2]), (mx.outputs[0], o2.inputs[0])): nt2.links.new(a, b)
+        ag.data.materials.append(gm); ag.visible_diffuse = ag.visible_glossy = ag.visible_transmission = ag.visible_shadow = False
     for s in (-1, 1):                                              # 翅膀：從背上往上舉，再往外、往下彎，把球圍在中間
         pts = [(10, 84), (28, 104), (42, 102), (50, 80), (50, 52)]
         arm = lambda t: (s * (pts[min(3, int(t * 4))][0] + (pts[min(4, int(t * 4) + 1)][0] - pts[min(3, int(t * 4))][0]) * (t * 4 - min(3, int(t * 4)))),
@@ -279,4 +307,6 @@ def build(name, fn):
     print('ORBFRAME', name, json.dumps(box), flush=True)
 
 
-for n in WHICH: build('orb_' + n, {'angel': angel, 'demon': demon, 'gargoyle': gargoyle, 'seraph': angel_statue}[n])
+for n in WHICH:
+    HALO_OFF, EYES_OFF = n == 'seraphoff', n == 'gargoyleoff'
+    build('orb_' + n, {'angel': angel, 'demon': demon, 'gargoyle': gargoyle, 'seraph': angel_statue, 'seraphoff': angel_statue, 'gargoyleoff': gargoyle}[n])

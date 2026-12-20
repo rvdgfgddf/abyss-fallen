@@ -45,6 +45,8 @@
     /* 一格高的小格子：名稱放在格子下面 */
     #equip .low svg { width: calc(var(--u) * 0.86); height: calc(var(--u) * 0.86); }
     #equip .low span { position: absolute; top: calc(100% + 6px); font-size: 11px; line-height: 1; }
+    #equip .gold { margin-top: 8px; text-align: right; user-select: none; -webkit-user-select: none; font-size: 14px; letter-spacing: 2px; color: #a88c5c; text-shadow: 0 -1px 0 #000; }
+    #equip .gold b { margin-left: 10px; font-weight: 600; color: #e8dcc0; letter-spacing: 0; }
     #equip .bagTitle { margin: 10px 0 6px; font-size: 14px; letter-spacing: 4px; color: #a88c5c; text-shadow: 0 -1px 0 #000, 0 1px 0 rgba(255,225,170,0.15); }
     #equip .bag { display: grid; grid-template-columns: repeat(${BAG_COLS}, var(--u)); grid-template-rows: repeat(${BAG_ROWS}, var(--u));
       width: max-content; }
@@ -81,8 +83,11 @@
     + `<svg viewBox="0 0 48 48"><path d="${icon}"/></svg><span>${name}</span></div>`).join('');
   panel.innerHTML = `<canvas></canvas><div class="head">裝備<button class="close" aria-label="關閉">×</button></div>
     <div class="body"><div class="doll">${cells}</div>
-    <div><div class="bagTitle">背包</div><div class="bag">${'<div></div>'.repeat(BAG_COLS * BAG_ROWS)}</div></div></div>`;
+    <div><div class="bagTitle">背包</div><div class="bag">${'<div></div>'.repeat(BAG_COLS * BAG_ROWS)}</div><div class="gold">金幣<b>0</b></div></div></div>`;
   document.body.appendChild(panel);
+  // 身上的金幣：撿到時（game.js 呼叫）和打開裝備欄時更新
+  const goldText = panel.querySelector('.gold b');
+  window.showGold = () => { goldText.textContent = (typeof gold === 'number' ? gold : 0).toLocaleString(); };
 
   if (DEV_MODE) { // 讓開右上角的開發者面板
     openButton.style.right = 'calc(232px + var(--safe-r))';
@@ -306,7 +311,15 @@
   }
   showItems();
 
-  const toggle = show => { panel.hidden = !show; paint(); if (show) showItems(); };
+  const toggle = show => {
+    const opening = show && panel.hidden;
+    panel.hidden = !show; paint(); if (show) { showItems(); showGold(); }
+    if (opening && typeof playSound === 'function') {
+      // 打開時的聲音（關上不出聲）。剛打開遊戲的第一下點擊，聲音才開始下載：等它載好（0.6 秒內）再補播
+      const t0 = performance.now(), play = () => { if (!panel.hidden && performance.now() - t0 < 600) playSound('bagopen', player.x, player.y, SOUND.equip); };
+      if (sound.buffers.bagopen) play(); else if (sound.files.bagopen) sound.files.bagopen.then(play);
+    }
+  };
   openButton.onclick = () => toggle(panel.hidden);
   panel.querySelector('.close').onclick = () => toggle(false);
   window.addEventListener('keydown', e => { if (e.key === 'Escape') toggle(false); });

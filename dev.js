@@ -76,57 +76,6 @@
     return !gameOver && !replaying;
   }
 
-  // ---------- 順不順 ----------
-  // 一邊看左上角的 FPS，一邊把畫面一層一層關掉，找出哪一層讓手機變慢（重新整理就全部恢復）
-  group('順不順（點一下開、關）');
-  const fpsShown = () => document.getElementById('fps').style.display !== 'none';
-  button(() => fpsShown() ? 'FPS：開' : 'FPS：關', () => {
-    document.getElementById('fps').style.display = fpsShown() ? 'none' : '';
-  });
-  button('傷害數字：關', b => {
-    DEV.damageText = !DEV.damageText;
-    b.textContent = DEV.damageText ? '傷害數字：開' : '傷害數字：關';
-    b.classList.toggle('on', DEV.damageText);
-  });
-  const layerButtons = LAYERS.map(name => button(name + '：開', () => {
-    if (!layersOff.delete(name)) layersOff.add(name);
-    showLayers();
-  }));
-  function showLayers() {
-    LAYERS.forEach((name, i) => {
-      const off = layersOff.has(name);
-      layerButtons[i].textContent = name + (off ? '：關' : '：開');
-      layerButtons[i].classList.toggle('on', off);
-    });
-  }
-  button('全部打開', () => { layersOff.clear(); showLayers(); });
-  {
-    // 手機的細緻度每次用到才量（Chrome 剛開啟時可能先量到錯的）；電腦螢幕沒得調，按鈕就藏起來
-    const names = { 3: '最高', 2: '高', 1.5: '中', 1: '低' }, top = () => window.devicePixelRatio > 2 ? 3 : 2;
-    const now = () => Math.min(maxDpr, top());
-    const label = () => '細緻度：' + names[now()];
-    const b = button(label, () => { sharpness.auto = false; maxDpr = { 3: 2, 2: 1.5, 1.5: 1, 1: top() }[now()]; resize(); });
-    const show = () => { b.textContent = label(); b.style.display = window.devicePixelRatio > 1 ? '' : 'none'; };
-    show();
-    setInterval(show, 1000); // 自動降低時，按鈕上的字也要跟著變
-  }
-  button('手機測速', () => {
-    let box = document.getElementById('speed');
-    if (!box) {
-      box = document.createElement('div');
-      box.id = 'speed';
-      document.body.appendChild(box);
-      box.addEventListener('pointerdown', e => e.stopPropagation());
-      box.onclick = () => { if (!SPEED_TEST.running) box.remove(); };
-    }
-    panel.style.visibility = 'hidden';
-    runSpeedTest((text, full) => {
-      box.className = full ? 'full' : '';
-      box.textContent = text;
-      if (!SPEED_TEST.running) panel.style.visibility = '';
-    });
-  });
-
   // ---------- 天氣 ----------
   // 按了馬上變，而且維持到下次按（不會自己下雨或停雨）
   group('天氣');
@@ -145,53 +94,19 @@
 
   button('打一道閃電', () => strike(1));
 
-  // ---------- 聲音 ----------
-  // 輪流試聽 4 種爆炸聲，邊玩邊比較
-  group('聲音');
-  const BOOMS = { boom1: '短促有力', boom2: '火焰炸開', boom3: '碎石飛濺', boom4: '低沉轟隆' };
-  button(() => '爆炸聲：' + BOOMS[sound.boom], () => {
-    const names = Object.keys(BOOMS);
-    sound.boom = names[(names.indexOf(sound.boom) + 1) % names.length];
-    if (sound.ctx) loadSounds(sound.boom);
-  });
-
-  button(() => '試聽踩水聲（隨機一個）', () => { if (sound.ctx) playSound('wade', player.x, player.y, SOUND.wade); });
-  button(() => '試聽掉金幣', () => { if (sound.ctx) playSound('gold', player.x, player.y, SOUND.gold); });
-
-  // ---------- 角色 ----------
-  group('角色');
-  // 腳底接觸陰影：拉了馬上看得到（重新整理會回到預設，調好的數字告訴 Claude 寫進遊戲）
-  for (const [key, name, max] of [['dark', '角色壓暗', 0.8], ['fog', '角色霧色', 0.6], ['feet', '腳邊變暗', 0.8], ['fire', '火光照在身上', 2], ['fireR', '火光照多遠', 2.5]]) {
-    const row = document.createElement('label'), text = document.createElement('span'), r = document.createElement('input');
-    row.className = 'mix';
-    r.type = 'range'; r.min = 0; r.max = max; r.step = 0.01; r.value = GRADE[key];
-    const show = () => { text.textContent = name + ' ' + (+GRADE[key].toFixed(2)); };
-    show();
-    r.oninput = () => { GRADE[key] = +r.value; show(); };
-    row.append(text, r);
-    body.appendChild(row);
-  }
-  for (const [key, name, max] of [['alpha', '腳底陰影濃度', 1], ['size', '腳底陰影大小', 24], ['stride', '跨步拉長', 1.5], ['feet', '腳下加深', 1]]) {
-    const row = document.createElement('label'), text = document.createElement('span'), r = document.createElement('input');
-    row.className = 'mix';
-    r.type = 'range'; r.min = 0; r.max = max; r.step = max / 100; r.value = CONTACT[key];
-    const show = () => { text.textContent = name + ' ' + (+CONTACT[key].toFixed(2)); };
-    show();
-    r.oninput = () => { CONTACT[key] = +r.value; show(); };
-    row.append(text, r);
-    body.appendChild(row);
-  }
-
-  for (const [obj, key, name, max] of [[STEP_DUST, 'n', '每步灰塵數', 8], [STEP_DUST, 'size', '腳步灰塵大小', 24], [STEP_DUST, 'alpha', '腳步灰塵濃度', 1.5], [STEP_DUST, 'life', '腳步灰塵多久淡掉', 3], [STEP_DUST, 'chance', '每步揚塵機會', 1], [CAMERA, 'lag', '鏡頭跟隨延遲', 0.8]]) {
-    const row = document.createElement('label'), text = document.createElement('span'), r = document.createElement('input');
-    row.className = 'mix';
-    r.type = 'range'; r.min = 0; r.max = max; r.step = key === 'n' ? 1 : max / 100; r.value = obj[key];
-    const show = () => { text.textContent = name + ' ' + (+obj[key].toFixed(2)); };
-    show();
-    r.oninput = () => { obj[key] = +r.value; show(); };
-    row.append(text, r);
-    body.appendChild(row);
-  }
+  // ---------- 法師 ----------
+  group('法師');
+  // 用滑鼠點地面，法師走過去（點地面就會自動切成手動）；切回自動就恢復打怪、探索
+  const manualText = () => '走路：' + (DEV.manual ? '手動（點地面）' : '自動');
+  const manualBtn = button(manualText, b => { DEV.manual = !DEV.manual; player.manualTo = null; b.classList.toggle('on', DEV.manual); });
+  const outerText = () => '探索：' + (DEV.outerOnly ? '只繞外圈' : '整張（外圈＋中間）');
+  button(outerText, b => { DEV.outerOnly = !DEV.outerOnly; localStorage.setItem('abyss-fallen-dev-outeronly', DEV.outerOnly ? '1' : '0'); b.textContent = outerText(); b.classList.toggle('on', DEV.outerOnly);
+    const ex = player.explore; // 正在探中間時打開：馬上回外圈，從最近的地方開始繞
+    if (DEV.outerOnly && ex && (ex.middle || ex.lap)) { ex.middle = false; ex.lap = 0; ex.i = ex.ring.length; ex.target = null; }
+  }).classList.toggle('on', DEV.outerOnly);
+  window.showManual = () => { manualBtn.textContent = manualText(); manualBtn.classList.toggle('on', DEV.manual); };
+  button('清除我走的路線', () => { DEV.walkLog = { seed: world.seed, pts: [] }; localStorage.removeItem('abyss-fallen-dev-walklog'); localStorage.removeItem('abyss-fallen-dev-walklog:' + world.seed); });
+  button(() => '施法動作：' + (CAST.on ? '開' : '關'), b => { CAST.on = !CAST.on; b.classList.toggle('on', !CAST.on); });
 
   // ---------- 生死 ----------
   group('生死');
@@ -234,28 +149,21 @@
     packId++;
     for (let i = 0; i < 4; i++) spawnMonsterAt(spot.x + rand(-40, 40), spot.y + rand(-40, 40), spot, packId);
   });
-  button('清光所有怪', () => { if (alive()) monsters = []; });
+  // 一鍵關掉怪物：清光，之後也不會再生（換地圖也一樣，會記住）；再按一下打開，整張地圖重新長滿怪
+  const monsterText = () => '生怪：' + (DEV.noMonsters ? '關（全部移除）' : '開');
+  const monsterBtn = button(monsterText, b => {
+    if (!alive()) return;
+    DEV.noMonsters = !DEV.noMonsters;
+    localStorage.setItem('abyss-fallen-dev-nomonsters', DEV.noMonsters ? '1' : '0');
+    if (DEV.noMonsters) { monsters = []; player.closing = null; player.spot = null; }
+    else { let guard = 0; while (monsters.length < CONFIG.maxMonsters && guard++ < 100) spawnPack(CONFIG.respawnMinDistance); }
+  });
+  monsterBtn.classList.toggle('on', DEV.noMonsters);
+  monsterBtn.addEventListener('click', () => monsterBtn.classList.toggle('on', DEV.noMonsters));
   // 在法師旁邊掉幾堆不同大小的金幣，看樣子用
   button('旁邊掉金幣', () => {
     if (!alive()) return;
     for (const n of [4, 10, 30, 7, 18]) dropGold(player.x + rand(-90, 90), player.y + rand(-90, 90), n);
-  });
-
-  // ---------- 墜淵 ----------
-  group('墜淵');
-  button('走到墜落點旁', () => {
-    if (!alive() || player.jump) return;
-    player.x = world.pit.x + 160; player.y = world.pit.y + 60;
-    explore(true);
-  });
-  button('直接下一層', () => { if (alive() && !player.jump) descend(); });
-
-  button('走到水窪旁', () => {
-    if (!alive() || player.jump) return;
-    // 站在最近的水窪後面（先跳過腳邊這一個）
-    const p = world.puddles.filter(q => dist(q, player) > 130).sort((a, b) => dist(a, player) - dist(b, player))[0];
-    player.x = p.x - p.r * 0.8; player.y = p.y - p.r * 0.8;
-    explore(true);
   });
 
   // ---------- 等級 ----------
