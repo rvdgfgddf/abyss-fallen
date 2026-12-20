@@ -4,7 +4,7 @@
 // ============================================================
 // 法師的圖：8 個方向，每個方向一張，前 16 格走路、最後 1 格站著
 const MAGE = {
-  version: '?v=11',  // 圖有重算就加一
+  version: '?v=12',  // 圖有重算就加一
   walkFrames: 16,
   stride: 82,       // 走完左右各一步，前進多少距離（跟圖對得上，腳才不會滑）
   turnSpeed: 16,    // 轉身多快（弧度／秒；掉頭約 0.2 秒，太快會像瞬間翻過去）
@@ -33,6 +33,27 @@ const mageArt = { body: [], sil: [], ready: false, shadow: [], shadowReady: fals
     }, () => {}, 'hero', MAGE.version);
   }
 })();
+// ---------- 跑步：探索時用慢跑（MCO Jog），體力用完改走路（game.js 的 runSpeed、stamina） ----------
+const RUN = {
+  frames: 16,        // 一輪幾格（左右各一步）
+  stride: 103.8,     // 跑完一輪前進多少距離（Blender 量的，腳才不會滑）
+  footDown: [4, 11], // 第幾格腳踩下去（發出腳步聲）
+};
+// 一輪慢跑中，踩在地上的腳每一小段往後滑多少（Blender 量的，96 段，平均 = 1；跟 WALK_SLIDE 一樣用來讓腳貼著地面）
+const RUN_SLIDE = [1.127,1.135,1.137,1.131,0.958,0.982,1,1.011,0.816,0.851,0.877,0.892,0.922,0.923,0.916,0.9,0.767,0.71,0.644,0.57,0.414,0.258,0.259,0.26,0.708,0.732,0.754,0.775,1.218,1.23,1.235,1.232,1.464,1.45,1.431,1.41,1.35,1.35,1.346,1.339,1.271,1.279,1.283,1.281,1.21,1.225,1.235,1.24,1.117,1.13,1.138,1.141,1.014,1.041,1.059,1.067,1.029,1.03,1.022,1.007,0.944,0.916,0.886,0.853,0.76,0.38,0,0,0.378,0.378,0.377,0.376,0.537,0.578,0.616,0.65,1.185,1.22,1.236,1.235,1.411,1.409,1.401,1.388,1.34,1.343,1.342,1.338,1.275,1.298,1.314,1.323,1.229,1.251,1.264,1.269];
+const runArt = { body: [], wand: [], shadow: [], wandShadow: [], ready: false };
+(function loadRun() {
+  let left = 32; // 四層都載好才跑，免得身體和魔杖對不上
+  const done = () => { if (--left === 0) runArt.ready = true; };
+  for (let d = 0; d < 8; d++) {
+    loadArt('magerun' + d, c => { runArt.body[d] = c; done(); }, () => {}, 'hero', MAGE.version);
+    loadArt('wandrun' + d, c => { runArt.wand[d] = c; done(); }, () => {}, 'hero', MAGE.version);
+    loadArt('magerunshadow' + d, c => { runArt.shadow[d] = c; done(); }, () => {}, 'hero', MAGE.version);
+    loadArt('wandrunshadow' + d, c => { runArt.wandShadow[d] = c; done(); }, () => {}, 'hero', MAGE.version);
+  }
+})();
+const running = () => player.runAnim && runArt.ready && castCell() == null; // 現在畫跑步的圖嗎
+
 // ---------- 施法：放火球時右手往前揮一下魔杖（上半身動作，腳站著不動） ----------
 const CAST = {
   on: true,       // 要不要播施法動作（關掉 = 像以前一樣，一決定就馬上放火球，身體不動）
@@ -109,6 +130,7 @@ function wornPose() {
 function drawMageBody(g, dir, frame, x, y) {
   const cf = castCell();
   if (cf != null) return drawSheetCell(g, castArt.body[dir], MAGE_ART.magecast[dir], MAGE_ART.scale, cf, x, y);
+  if (running()) return drawSheetCell(g, runArt.body[dir], MAGE_ART.magerun[dir], MAGE_ART.scale, frame, x, y);
   const p = wornPose();
   if (p) drawSheetCell(g, p.art.pose[dir], MAGE_ART[p.name][dir], MAGE_ART.scale, frame, x, y);
   else drawMageCell(g, mageArt.body[dir], dir, frame, x, y);
@@ -116,11 +138,13 @@ function drawMageBody(g, dir, frame, x, y) {
 function drawGearLayers(g, dir, frame, x, y) {
   const cf = castCell();
   if (cf != null) { if (holdingWand()) drawSheetCell(g, castArt.wand[dir], MAGE_ART.wandcast[dir], MAGE_ART.scale, cf, x, y); return; }
+  if (running()) { if (holdingWand()) drawSheetCell(g, runArt.wand[dir], MAGE_ART.wandrun[dir], MAGE_ART.scale, frame, x, y); return; }
   for (const layer of wornLayers()) drawSheetCell(g, gearArt[layer].body[dir], MAGE_ART[layer][dir], MAGE_ART.scale, frame, x, y);
 }
 function drawGearShadows(g, dir, frame, x, y) {
   const cf = castCell();
   if (cf != null) { if (holdingWand()) drawSheetCell(g, castArt.wandShadow[dir], MAGE_ART.wandcastShadow[dir], 1, cf, x, y); return; }
+  if (running()) { if (holdingWand()) drawSheetCell(g, runArt.wandShadow[dir], MAGE_ART.wandrunShadow[dir], 1, frame, x, y); return; }
   for (const layer of wornLayers()) drawSheetCell(g, gearArt[layer].shadow[dir], MAGE_ART[layer + 'Shadow'][dir], 1, frame, x, y);
 }
 
@@ -134,12 +158,14 @@ function drawMageCell(g, img, dir, frame, x, y) {
 // 腳換步時身體會慢下來，一輪最後還有一小段完全不動；遊戲如果用固定速度推著圖走，那幾段腳就會在地上滑、看起來在飄。
 // 所以：走了多少距離 → 換算成動畫走到哪一格，讓圖裡的腳跟地面一起動
 const WALK_SLIDE = [1.129,1.129,1.128,1.124,1.11,1.102,1.093,1.096,1.114,1.107,1.099,1.094,1.089,1.077,1.063,1.058,1.056,1.05,1.043,0.995,0.996,1.008,1.019,0.814,0.853,0.893,0.881,0.586,0.597,0.816,1.036,1.072,1.077,1.081,1.076,1.075,1.085,1.094,1.093,1.102,1.116,1.127,1.125,1.13,1.136,1.138,1.14,1.142,1.143,1.137,1.065,1.064,1.062,1.068,1.091,1.088,1.085,1.095,1.111,1.108,1.103,1.083,1.068,1.066,1.063,1.041,1.039,1.043,1.045,0.878,0.869,0.871,0.849,0.601,0.608,0.79,0.971,1.058,1.063,1.066,1.075,1.095,1.102,1.108,1.121,1.14,1.152,1.162,1.127,1.118,1.128,1.133,0.182,0,0,0];
-const WALK_CUM = (() => { const c = [0]; for (const v of WALK_SLIDE) c.push(c[c.length - 1] + v); return c.map(v => v / c[c.length - 1]); })();
-function walkPhase(u) { // u = 這一輪走了幾成（0～1）→ 動畫走到幾成
-  let lo = 0, hi = WALK_SLIDE.length;
-  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (WALK_CUM[m] <= u) lo = m; else hi = m; }
-  const span = WALK_CUM[lo + 1] - WALK_CUM[lo] || 1;
-  return (lo + (u - WALK_CUM[lo]) / span) / WALK_SLIDE.length;
+const cumSlide = sl => { const c = [0]; for (const v of sl) c.push(c[c.length - 1] + v); return c.map(v => v / c[c.length - 1]); };
+const WALK_CUM = cumSlide(WALK_SLIDE), RUN_CUM = cumSlide(RUN_SLIDE);
+function walkPhase(u, cum = WALK_CUM) { // u = 這一輪走了幾成（0～1）→ 動畫走到幾成
+  const n = cum.length - 1;
+  let lo = 0, hi = n;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cum[m] <= u) lo = m; else hi = m; }
+  const span = cum[lo + 1] - cum[lo] || 1;
+  return (lo + (u - cum[lo]) / span) / n;
 }
 
 function animateMage(dt) {
@@ -150,15 +176,20 @@ function animateMage(dt) {
   player.face += clamp(turn, -MAGE.turnSpeed * dt, MAGE.turnSpeed * dt);
   // 轉超過一半多一點才換圖，免得在兩個方向之間閃來閃去
   if (Math.abs(angleGap(player.face, (1 - player.dir) * Math.PI / 4)) > 0.48) player.dir = faceToDir(player.face);
+  const run = player.running && player.walking && runArt.ready;
   if (player.walking && moved > 0.01) {
-    player.step = (player.step + moved / MAGE.stride) % 1;
-    const before = player.frame;
-    player.frame = Math.floor(walkPhase(player.step) * MAGE.walkFrames) % MAGE.walkFrames;
-    if (player.frame !== before && MAGE.footDown.includes(player.frame)) {
-      footStep(MAGE.footDown.indexOf(player.frame)); // 腳步聲、灰塵或踩水
+    // 走路和跑步都是左右各一步一輪，換的時候接著同一個位置走下去
+    const A = run ? { stride: RUN.stride, frames: RUN.frames, foot: RUN.footDown, cum: RUN_CUM } : { stride: MAGE.stride, frames: MAGE.walkFrames, foot: MAGE.footDown, cum: WALK_CUM };
+    player.step = (player.step + moved / A.stride) % 1;
+    const before = player.frame, was = player.runAnim;
+    player.runAnim = run;
+    player.frame = Math.floor(walkPhase(player.step, A.cum) * A.frames) % A.frames;
+    if ((player.frame !== before || was !== run) && A.foot.includes(player.frame)) {
+      footStep(A.foot.indexOf(player.frame)); // 腳步聲、灰塵或踩水
     }
   } else {
     player.frame = MAGE.walkFrames; // 站著
+    player.runAnim = false;
   }
   // 施法動作走到第幾格
   player.castF = player.cast ? Math.min(CAST.frames - 1, Math.floor(player.cast.t / CAST.time * CAST.frames)) : null;
@@ -338,6 +369,7 @@ function drawStepDust(p) {
 function drawMageShadow(g, dir, frame, x, y) {
   const cf = castCell();
   if (cf != null) return drawSheetCell(g, castArt.shadow[dir], MAGE_ART.magecastShadow[dir], 1, cf, x, y);
+  if (running()) return drawSheetCell(g, runArt.shadow[dir], MAGE_ART.magerunShadow[dir], 1, frame, x, y);
   const p = wornPose();
   if (p) return drawSheetCell(g, p.art.poseShadow[dir], MAGE_ART[p.name + 'Shadow'][dir], 1, frame, x, y);
   const [w, h, ax, ay] = MAGE_ART.shadowBox[dir], cols = MAGE_ART.cols;
@@ -355,5 +387,9 @@ const MAGE_ART = {
   wandcast: [[52,55,39,77],[79,52,37,70],[73,57,24,74],[45,71,3,89],[52,66,13,94],[79,59,42,98],[73,55,49,91],[36,57,42,85]],
   magecastShadow: [[246,122,16,80],[241,121,11,80],[240,117,10,80],[242,117,12,80],[244,112,14,80],[245,111,15,80],[240,112,10,80],[245,117,15,80]],
   wandcastShadow: [[245,108,15,80],[241,105,11,80],[240,105,10,80],[241,101,11,80],[244,102,14,80],[244,93,14,80],[241,93,11,80],[245,102,15,80]],
+  magerun: [[34,85,18,73],[52,82,27,74],[63,80,32,76],[48,87,24,78],[34,91,16,80],[52,86,25,78],[63,79,31,76],[48,83,24,74]], // 慢跑：16 格（MCO Jog，握杖照 grip_user.json）
+  wandrun: [[20,20,12,47],[31,26,8,52],[27,33,0,61],[16,36,-7,68],[21,33,8,70],[31,21,23,64],[18,17,27,55],[13,17,23,48]],
+  magerunShadow: [[241,112,11,80],[248,111,18,80],[253,109,23,80],[248,108,18,80],[241,105,11,80],[252,106,22,80],[256,109,26,80],[250,111,20,80]],
+  wandrunShadow: [[240,106,10,80],[247,104,17,80],[249,101,19,80],[246,97,16,80],[238,92,8,80],[251,90,21,80],[255,95,25,80],[249,104,19,80]],
   shadowBox: [[246,109,16,80],[249,109,19,80],[253,109,23,80],[251,109,21,80],[243,108,13,80],[252,108,22,80],[259,108,29,80],[253,109,23,80]], // 影子：1 倍
 };

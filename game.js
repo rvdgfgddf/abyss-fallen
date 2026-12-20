@@ -13,6 +13,11 @@ const CONFIG = {
   tile: 64,                // 每格大小（世界單位）
 
   playerSpeed: 70,         // 法師走路速度（配合走路動作原本的步調；太快腳步會看起來很急）
+  runSpeed: 108,           // 法師慢跑速度（配合慢跑動作原本的步調：一輪 0.96 秒跑 104）
+  stamina: 100,            // 體力上限：探索時用跑的，跑步會用掉體力
+  staminaDrain: 6,         // 跑步時每秒用掉多少體力（100 ÷ 6 ≈ 跑 17 秒）
+  staminaRegen: 4,         // 走路、站著、打怪時每秒回復多少體力
+  staminaResume: 0.5,      // 體力用完後要回到幾成，才再開始跑（免得跑一步、走一步）
   playerHp: 100,
   hpRegen: 0.2,            // 每秒自動回復多少生命（0.2 = 每 5 秒回 1 點，很慢）
   playerMana: 100,         // 魔力上限
@@ -209,7 +214,7 @@ function walkToward(e, tx, ty, step) {
     if (p && Math.hypot(tx - e.x, ty - e.y) > WALK.arrive) {
       const a = 1 - Math.exp(-step / WALK.smooth), x = p.x + (v.x - p.x) * a, y = p.y + (v.y - p.y) * a; // 路線的小修正先抹平
       const want = Math.hypot(x, y) > 0.2 ? Math.atan2(y, x) : Math.atan2(v.y, v.x), cur = Math.atan2(p.y, p.x);
-      const gap = angleGap(want, cur), dt = step / CONFIG.playerSpeed;
+      const gap = angleGap(want, cur), dt = step / (e.running ? CONFIG.runSpeed : CONFIG.playerSpeed); // 這一步花了幾秒（跑步時一步比較長）
       const back = angleGap(Math.atan2(v.y, v.x), cur); // 真正要去的方向（還沒抹平）跟現在差多少：抹平時往回的方向會被抵消掉，所以要另外看
       if (Math.abs(back) > WALK.pivot) e.pivoting = true;            // 開始原地轉身：轉到差不多對準才邁步
       else if (Math.abs(back) < WALK.pivotDone) e.pivoting = false;
@@ -371,6 +376,7 @@ function reset() {
   player = {
     x: MAP_SIZE / 2, y: MAP_SIZE / 2,
     hp: CONFIG.playerHp, mana: CONFIG.playerMana, castTimer: 0, facing: 0, walking: false, hurtFlash: 0,
+    stamina: CONFIG.stamina, tired: false, running: false, // 體力；tired = 體力用完了，回到 staminaResume 前只能走
     waypoint: null, waypointTimer: 0, // 探索地圖時要去的地方
     spot: null,                       // 被墓碑擋住時，決定要走過去的位置
     stuckX: 0, stuckY: 0, stuckTime: 0, // 用來發現自己卡在原地
@@ -1162,7 +1168,7 @@ function recordEvent(ev) {
 function recordFrame() {
   recFrames.push({
     t: time, lv: gameOver && deathInfo ? deathInfo.level : level,
-    p: { x: player.x, y: player.y, hp: player.hp, mana: player.mana, facing: player.facing, walking: player.walking, dir: player.dir, frame: player.frame, castF: player.castF, hurtFlash: player.hurtFlash },
+    p: { x: player.x, y: player.y, hp: player.hp, mana: player.mana, facing: player.facing, walking: player.walking, dir: player.dir, frame: player.frame, runAnim: player.runAnim, castF: player.castF, hurtFlash: player.hurtFlash },
     m: monsters.filter(m => !m.asleep).map(m => ({ x: m.x, y: m.y, hp: m.hp, maxHp: m.maxHp, flash: m.flash, wobble: m.wobble, dir: m.dir, frame: m.frame })),
     f: fireballs.map(f => ({ x: f.x, y: f.y, z0: f.z0, aim: f.aim, vx: f.vx, vy: f.vy, seed: f.seed, traveled: f.traveled })),
     ev: curEvents,
@@ -1694,6 +1700,9 @@ function update(dt) {
   // 法師 AI
   player.castTimer -= dt;
   player.walking = false;
+  player.running = false; // 只有探索、走向墜落點時用跑的（下面決定）；打怪、撿東西都用走的
+  // 體力還夠、跑步圖也載好了，才跑得動
+  const canRun = !player.tired && typeof runArt !== 'undefined' && runArt.ready, moveSpeed = () => player.running ? CONFIG.runSpeed : CONFIG.playerSpeed;
   // 魔力慢慢回復
   player.mana = Math.min(CONFIG.playerMana, player.mana + CONFIG.manaRegen * dt);
   // 生命也會回復，但是慢很多
@@ -1767,7 +1776,8 @@ function update(dt) {
     if (sp.timer <= 0 || dist(player, sp) < 8) player.spot = null; // 到了（或走太久）就重新判斷
   } else if (descending) {
     // 玩家選了往下一層：走向墜落點，到了洞口就跳
-    player.facing = walkToward(player, world.pit.x, world.pit.y, CONFIG.playerSpeed * dt);
+    player.running = canRun;
+    player.facing = walkToward(player, world.pit.x, world.pit.y, moveSpeed() * dt);
     player.walking = true;
     player.waypoint = null;
     if (dist(player, world.pit) < world.pit.r + 14) player.jump = dt;
@@ -1785,10 +1795,20 @@ function update(dt) {
     if (time - (player.exploreT ?? time) > 0.3) resumeExplore();
     player.exploreT = time;
     const w = player.waypoint = exploreTarget();
-    player.facing = walkToward(player, w.x, w.y, CONFIG.playerSpeed * dt);
+    player.running = canRun; // 探索時用跑的
+    player.facing = walkToward(player, w.x, w.y, moveSpeed() * dt);
     player.walking = true;
   }
   { const ox = player.x, oy = player.y; pushOutOfGraves(player, 12); stayWalkable(player, ox, oy); }
+  // 體力：跑步時用掉，走路、站著、打怪時慢慢回來；用完了就改用走的，回到一定程度才再跑
+  if (player.running && player.walking) {
+    player.stamina = Math.max(0, (player.stamina ?? CONFIG.stamina) - CONFIG.staminaDrain * dt);
+    if (player.stamina <= 0) player.tired = true;
+  } else {
+    player.stamina = Math.min(CONFIG.stamina, (player.stamina ?? CONFIG.stamina) + CONFIG.staminaRegen * dt);
+    if (player.tired && player.stamina >= CONFIG.stamina * CONFIG.staminaResume) player.tired = false;
+  }
+  if (!player.walking) player.running = false;
   player.x = clamp(player.x, 10, MAP_SIZE - 10);
   player.y = clamp(player.y, 10, MAP_SIZE - 10);
   // 卡住偵測：想走路卻 0.6 秒幾乎沒移動（被墓碑、蕨類擋住）→ 放棄這次要去的地方，重新決定
@@ -2959,6 +2979,7 @@ function drawHud() {
   drawOrb(hudLeft() + ORB.edge, H - ORB.bottom - SAFE.b, Math.ceil(player.hp), CONFIG.playerHp, '#120a08', '#7a1e16', 'seraph');
   drawOrb(W - hudRight() - ORB.edge, H - ORB.bottom - SAFE.b, Math.floor(player.mana), CONFIG.playerMana, '#090b10', '#2e4a74', 'gargoyle');
   drawXpBar();
+  drawStaminaBar();
   drawTarget();
 
   if (gameOver) {
@@ -3052,6 +3073,18 @@ function drawXpBar() {
   ctx.fillText(text, (x0 + x1) / 2 + 1, y - 7 + 1, w);
   ctx.fillStyle = '#b3a68c';
   ctx.fillText(text, (x0 + x1) / 2, y - 7, w);
+}
+
+// 體力條：經驗條下面左邊一小段，跑步時變少，用完了（只能走路）變暗紅色
+function drawStaminaBar() {
+  const x0 = hudLeft() + ORB.barGap, x1 = W - hudRight() - ORB.barGap, y = H - 22 - SAFE.b + 10, h = 3;
+  const w = Math.min(160, (x1 - x0) * 0.3);
+  if (x1 - x0 < 60) return;
+  const r = Math.max(0, Math.min(1, (player.stamina ?? CONFIG.stamina) / CONFIG.stamina));
+  ctx.fillStyle = '#2a2620'; ctx.fillRect(x0 - 1, y - 1, w + 2, h + 2); // 細框
+  ctx.fillStyle = '#080706'; ctx.fillRect(x0, y, w, h);                 // 凹槽
+  ctx.fillStyle = player.tired ? '#6e2a1c' : '#9a8a52';                  // 體力：乾草黃；累了：暗紅
+  ctx.fillRect(x0, y, w * r, h);
 }
 
 // 生命球、魔力球：玻璃球裡裝著會晃、會流動的液體
