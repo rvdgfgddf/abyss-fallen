@@ -18,6 +18,8 @@ const SOUND = {
   bones: 0.85,        // 骷髏死掉、骨頭垮下來的音量（骷髏大多在遠處死，要大一點才聽得清楚）
   music: 0.5,         // 背景音樂的音量
   rain: 0.15,         // 雨最大時的音量
+  thunder: 0.9,       // 近的雷（看得到電光）的音量；遠的雷由 rain.js 給比較小的音量
+  thunderFarHigh: 700, // 遠的雷：高於這個頻率的「霹啪」都被空氣吃掉，只剩低沉的轟隆
   near: 70,           // 這個距離內是最大聲、最飽滿
   far: 250,           // 這個距離以外是最小聲（火球大多在 170~210 爆炸）
   farVolume: 0.35,    // 最遠時剩多少音量
@@ -31,6 +33,7 @@ const SOUND = {
 // 同一種爆炸的不同版本：輪流播，耳朵才不會累
 const SOUND_SETS = { boom1: ['boom1', 'boom1b', 'boom1c', 'boom1d', 'boom1e', 'boom1f'], step: ['step1', 'step2', 'step3', 'step4'],
   wade: ['wade1', 'wade2', 'wade3', 'wade4', 'wade5', 'wade6', 'wade7', 'wade8'], // 踩水：兩段真實錄音剪出來的單步
+  thunderNear: ['thundernear1', 'thundernear2', 'thundernear3'], thunderFar: ['thunderfar1', 'thunderfar2', 'thunderfar3'], // 雷聲：CC0 真實錄音剪的
   bones: ['bones1', 'bones2', 'bones3', 'bones4', 'bones5', 'bones6', 'bones7', 'bones8'] }; // 骷髏死掉：四種垮法，各兩個版本
 const SOUND_KEY = 'abyss-fallen-sound';
 const sound = { on: true, ctx: null, out: null, files: {}, buffers: {}, last: {}, music: null, rain: null, decks: {}, lastOf: {}, tired: 0, tiredAt: 0, boom: 'boom1' };
@@ -38,13 +41,14 @@ try { sound.on = localStorage.getItem(SOUND_KEY) !== 'off'; } catch (e) { /* 讀
 
 // 聲音檔自己的版本號：換了聲音檔才加 1，手機才會重新下載（不跟著程式的版本走，免得每次更新都重載 2 MB）
 const SOUND_VERSION = '?s=5';
+const soundFailed = {}; // 載不到的聲音：什麼時候失敗的（30 秒內不再重試，免得每一幀都去要）
 function loadSound(name) {
-  if (sound.files[name]) return;
+  if (sound.files[name] || Date.now() - (soundFailed[name] || -1e9) < 30000) return;
   sound.files[name] = fetch('assets/sound/' + name + '.mp3' + SOUND_VERSION)
     .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
     .then(data => new Promise((ok, no) => sound.ctx.decodeAudioData(data, ok, no)))
     .then(b => { sound.buffers[name] = b; if (name === MUSIC.name) startMusic(); })
-    .catch(() => { delete sound.files[name]; }); // 載不到就沒有聲音，不影響遊戲
+    .catch(() => { delete sound.files[name]; soundFailed[name] = Date.now(); }); // 載不到就沒有聲音，不影響遊戲
 }
 
 // 背景音樂：「孤獨的琴」，原創，一直循環。檔案前後各多 1 秒，循環點放在中間才沒有接縫
@@ -76,6 +80,7 @@ function updateRainSound(amount) {
     return;
   }
   loadSound('rain'); // 真的下雨才載入
+  if (amount > 0.4) { loadSounds('thunderNear'); loadSounds('thunderFar'); } // 雨大了才可能打雷，這時才載入
   if (!sound.buffers.rain) return;
   if (!sound.rain) {
     const src = c.createBufferSource(), soft = c.createBiquadFilter(), gain = c.createGain();
@@ -196,6 +201,24 @@ function playSound(name, x, y, volume, end) { // end = 幾秒後收掉（不填�
     gain.gain.setTargetAtTime(0, c.currentTime + end, 0.03);
     src.stop(c.currentTime + end + 0.25);
   }
+}
+
+// 雷聲：閃電之後 delay 秒才傳到（光比聲音快）。near = 看得到電光的近雷（先霹啪再轟隆），不然是遠處雲裡的悶雷
+// 不經過爆炸的壓低，雷聲本來就要比火球大；遠的雷再把高音濾掉，聽起來像從很遠滾過來
+function playThunder(near, delay, volume, pan) {
+  const c = sound.ctx, set = near ? 'thunderNear' : 'thunderFar';
+  if (!sound.on || !c || c.state !== 'running' || document.hidden || entering) return;
+  if (!SOUND_SETS[set].some(n => sound.buffers[n])) return;
+  const src = c.createBufferSource(), gain = c.createGain(), high = c.createBiquadFilter();
+  src.buffer = sound.buffers[pickSound(set)];
+  src.playbackRate.value = near ? 1 : 0.92 + Math.random() * 0.1; // 遠的稍微低一點、慢一點，每次不一樣
+  high.type = 'lowpass';
+  high.frequency.value = near ? 18000 : SOUND.thunderFarHigh;
+  gain.gain.value = SOUND.thunder * volume;
+  src.connect(high); high.connect(gain);
+  if (c.createStereoPanner) { const p = c.createStereoPanner(); p.pan.value = pan || 0; gain.connect(p); p.connect(c.destination); }
+  else gain.connect(c.destination);
+  src.start(c.currentTime + delay);
 }
 
 // 聲音開關：在「裝備」下面

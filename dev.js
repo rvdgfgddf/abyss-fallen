@@ -92,7 +92,8 @@
     b.classList.toggle('on', on);
   });
 
-  button('打一道閃電', () => strike(1));
+  button('打一道閃電（看得到）', () => strike(1, true));
+  button('遠處打雷（雲裡閃）', () => strike(0.7, false));
 
   // ---------- 法師 ----------
   group('法師');

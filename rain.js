@@ -12,6 +12,11 @@ const RAIN = {
   splashes: 260,        // 地面每秒幾個水花
   wind: 0.16,           // 雨絲歪斜的程度
   bolt: [20, 40],       // 下大雨時，兩道閃電隔多久
+  showBolt: false,      // 要不要畫那一條電光（和電光打到的地面亮起來）；關掉時天空還是會閃白，也有雷聲
+  boltSeen: 0.4,        // 每道閃電有多少機率打在看得到的地方（看得到那一條電光，其他只是雲裡亮一下）
+  boltNear: [120, 380], // 看得到的閃電打在離法師多遠的地上（地圖單位；不會打在法師身上，而且要在畫面裡）
+  thunderNear: [0.35, 1.4], // 看得到的閃電：亮了之後幾秒聽到雷（近的先聽到「霹」再轟隆）
+  thunderFar: [2.5, 8],     // 雲裡的閃電：遠，要等比較久，只有低沉的轟隆
 };
 
 const rain = {
@@ -26,6 +31,7 @@ const rain = {
   boltAge: 99,    // 這道閃電打了幾秒
   boltPower: 1,   // 這道有多亮（有遠有近）
   flash: 0,       // 現在多亮 0～1
+  bolt: null,     // 看得到的那一條電光：{ x, y 打到地上的位置, main 主幹, arms 分枝 }
 };
 
 function between(r) { return r[0] + Math.random() * (r[1] - r[0]); }
@@ -33,10 +39,105 @@ function between(r) { return r[0] + Math.random() * (r[1] - r[0]); }
 // 系統設定「減少動態效果」的人，閃光會弱很多
 const CALM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-function strike(power) {
+function strike(power, seen) {
   rain.boltAge = 0;
   rain.boltPower = power * (CALM ? 0.3 : 1);
   rain.boltIn = between(RAIN.bolt);
+  if (seen == null) seen = Math.random() < RAIN.boltSeen;
+  rain.bolt = null;
+  let near = seen; // 近雷（先霹啪再轟隆）還是遠雷
+  if (seen && RAIN.showBolt && typeof player !== 'undefined') {
+    // 打在法師四周某個地方，往畫面上方（天空）長上去
+    // 挑一個畫面裡看得到的地方（太靠邊、太靠上的不要），試幾次找不到就當成雲裡閃
+    let at = null;
+    for (let i = 0; i < 30 && !at; i++) {
+      const a = Math.random() * Math.PI * 2, d = between(RAIN.boltNear), x = player.x + Math.cos(a) * d, y = player.y + Math.sin(a) * d;
+      const g = toScreen(x, y), sx = g.sx * camT.s + camT.ox, sy = g.sy * camT.s + camT.oy;
+      if (sx > W * 0.08 && sx < W * 0.92 && sy > H * 0.3 && sy < H * 0.9) at = { x, y };
+    }
+    if (at) rain.bolt = makeBolt(at.x, at.y);
+    rain.boltPower = Math.max(rain.boltPower, 0.8) * (CALM ? 0.3 : 1);
+  }
+  // 雷聲：光走得比聲音快，所以先看到再聽到；近的有「霹啪」，遠的只剩低沉滾動
+  if (typeof playThunder === 'function') {
+    if (RAIN.showBolt) near = !!rain.bolt;
+    let pan = near ? (Math.random() * 2 - 1) * 0.5 : 0; // 不畫閃電時，近雷隨便從左邊或右邊來
+    if (rain.bolt) { const dx = rain.bolt.x - player.x, dy = rain.bolt.y - player.y; pan = Math.max(-0.7, Math.min(0.7, (dx - dy) / 600)); }
+    playThunder(near, between(near ? RAIN.thunderNear : RAIN.thunderFar), near ? 1 : 0.45 + 0.4 * power, pan);
+  }
+}
+
+// 一條閃電的形狀：主幹從天上歪歪扭扭往下到地面，中途分出幾條越來越細、沒打到地上的分枝
+// 形狀用「往下的距離 0～1」和「左右偏多少（畫面像素）」記，畫的時候再換算到畫面上（鏡頭動了也跟著地面走）
+function makeBolt(x, y) {
+  // 一段電光路線：頭尾先定好，中間一直對半切、往旁邊隨機推（大彎裡面有小折，像真的閃電一樣有層次）
+  // t = 往下的距離（0 天上 ～ 1 地面），o = 左右偏多少（以 500 為整條的高度）
+  const path = (a, b, depth, rough) => {
+    if (depth === 0) return [a];
+    const len = Math.hypot((b.t - a.t) * 500, b.o - a.o);
+    const m = { t: (a.t + b.t) / 2, o: (a.o + b.o) / 2 + (Math.random() * 2 - 1) * len * rough };
+    return [...path(a, m, depth - 1, rough), ...path(m, b, depth - 1, rough)];
+  };
+  const start = { t: 0, o: (Math.random() * 2 - 1) * 120 }, end = { t: 1, o: 0 }; // 主幹最後剛好打在 (x, y)
+  const main = [...path(start, end, 7, 0.32), end];
+  const arms = [];
+  const nArms = 3 + Math.floor(Math.random() * 4);
+  for (let k = 0; k < nArms; k++) {
+    // 分枝從主幹上半段長出來，斜斜往下，沒打到地面就散掉
+    const from = main[4 + Math.floor(Math.random() * main.length * 0.55)];
+    const len = 0.1 + Math.random() * 0.22, dir = Math.random() < 0.5 ? -1 : 1;
+    const to = { t: Math.min(0.95, from.t + len), o: from.o + dir * len * 500 * (0.25 + Math.random() * 0.45) };
+    const pts = [...path(from, to, 5, 0.3), to];
+    arms.push({ pts, w: 0.4 + Math.random() * 0.25 });
+    if (Math.random() < 0.6) { // 分枝上再分一小枝
+      const f2 = pts[6 + Math.floor(Math.random() * 16)], l2 = len * 0.45;
+      const t2 = { t: Math.min(0.97, f2.t + l2), o: f2.o + dir * l2 * 500 * (0.2 + Math.random() * 0.5) * (Math.random() < 0.3 ? -1 : 1) };
+      arms.push({ pts: [...path(f2, t2, 4, 0.3), t2], w: 0.22 });
+    }
+  }
+  return { x, y, main, arms };
+}
+
+// 看得到的電光多亮：一道閃電其實是同一條路連打好幾下（回擊），每下都很短，中間幾乎暗掉
+const BOLT_STROKES = [[0, 1], [0.06, 0.75], [0.15, 0.9], [0.42, 0.65]]; // [第幾秒, 多亮]
+function boltGlow(t) {
+  let v = 0;
+  for (const [at, k] of BOLT_STROKES) if (t >= at) v = Math.max(v, k * Math.exp(-(t - at) / 0.035));
+  return t > 0.8 ? 0 : v;
+}
+
+// 電光打到的地方，地面被照得很亮（game.js 的光照圖用）
+function boltLight() {
+  const b = rain.bolt;
+  if (!b) return null;
+  const v = boltGlow(rain.boltAge) * rain.boltPower;
+  return v > 0.02 ? { x: b.x, y: b.y, r: 340, a: 2.2 * v } : null;
+}
+
+// 畫那一條電光：外面一層冷紫色的光暈，裡面白色的芯；分枝細、暗，只在第一下最亮
+function drawBolt() {
+  const b = rain.bolt;
+  if (!b) return;
+  const t = rain.boltAge, v = boltGlow(t) * rain.boltPower;
+  if (v < 0.02) { if (t > 0.8) rain.bolt = null; return; }
+  const g = toScreen(b.x, b.y), gx = g.sx * camT.s + camT.ox, gy = g.sy * camT.s + camT.oy;
+  const top = -60, h = gy - top, first = t < 0.12;
+  const line = (pts, w) => { ctx.beginPath(); pts.forEach((p, i) => { const x = gx + p.o * h / 500, y = top + p.t * h; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.lineWidth = w; ctx.stroke(); };
+  ctx.save();
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  // 打到地上那一點：一團亮光
+  const sp = ctx.createRadialGradient(gx, gy, 0, gx, gy, 70);
+  sp.addColorStop(0, `rgba(220,230,255,${0.55 * v})`); sp.addColorStop(1, 'rgba(120,140,255,0)');
+  ctx.fillStyle = sp; ctx.fillRect(gx - 70, gy - 70, 140, 140);
+  for (const [w, col, a, blur] of [[22, '110,120,255', 0.05, 0], [9, '150,165,255', 0.16, 30], [3.2, '225,232,255', 0.85, 12], [1.4, '255,255,255', 1, 0]]) {
+    ctx.shadowBlur = blur; ctx.shadowColor = `rgba(150,170,255,${0.9 * v})`;
+    ctx.strokeStyle = `rgba(${col},${Math.min(1, a * v)})`;
+    line(b.main, w);
+    if (first || w < 3) for (const arm of b.arms) { ctx.strokeStyle = `rgba(${col},${Math.min(1, a * v * arm.w * (first ? 1 : 0.4))})`; line(arm.pts, w * arm.w); }
+  }
+  ctx.restore();
 }
 
 // 閃電的亮度：亮一下、暗下來，再弱弱地亮一下，然後慢慢退掉（最多兩下，不會連續快閃）
@@ -55,6 +156,7 @@ function ambientNow(night) { // night 的格式：rgb(紅,綠,藍)
 
 // 空氣中的雨霧也會被照亮，所以整個畫面蓋上淡淡一層冷光（在迷霧之後畫）
 function drawFlash() {
+  drawBolt();
   if (rain.flash < 0.01) return;
   ctx.save();
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);

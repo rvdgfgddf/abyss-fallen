@@ -30,6 +30,7 @@ const CONFIG = {
   castSee: 0.9,            // 怪站的地方，霧要淡到這麼清楚（1 = 完全沒霧）才開始丟火球；霧的邊緣是不規則的，所以不能只看距離
   castKeepSee: 0.7,        // 已經在打的那隻，霧濃到比這個還模糊才放手
   closeIn: 0.8,            // 走過去打怪時，要走到施法距離的這個比例內才停下來（不然怪一動就出範圍，變成走一步停一步）
+  fogSpot: 0.1,           // 霧裡看得到怪的影子（畫出來的清楚度到這麼多）就走過去，走到看清楚、打得到再丟火球（不會假裝沒看到）
   castCooldown: 0.9,       // 每幾秒放一次火球
   stuckTime: 0.6,          // 法師想走路卻幾秒沒移動，就算卡住、重新決定要去哪
   fireballSpeed: 380,
@@ -1788,16 +1789,23 @@ function update(dt) {
     player.walking = true;
     // 原本要去的地方留著，打完繼續走
   } else {
-    // 探索優先：視野裡還在閒晃的怪不特地走過去打，照原本的路線走。
-    // 路過時怪進了施法距離就停下來打（上面 clearShot 那段），或走太近被牠發現了才打
-    // 在地圖上探索，優先去還沒走過的地方
-    // 剛剛去打怪或撿東西（離開探索超過 0.3 秒）：從現在的位置重新挑探索點，不走回頭
-    if (time - (player.exploreT ?? time) > 0.3) resumeExplore();
-    player.exploreT = time;
-    const w = player.waypoint = exploreTarget();
-    player.running = canRun; // 探索時用跑的
-    player.facing = walkToward(player, w.x, w.y, moveSpeed() * dt);
-    player.walking = true;
+    // 霧裡看得到閒晃的怪（就算只是模模糊糊的影子）：用走的靠過去，走到看清楚、進了施法距離就停下來丟火球
+    // （剛剛走不過去的那隻先跳過；沒看到怪才照原本的路線探索）
+    const lure = seen.find(m => m.state === 'idle' && sightAlpha(m) >= CONFIG.fogSpot && !(m === player.stuckOn && time < player.stuckUntil));
+    if (lure) {
+      player.closing = lure;
+      player.facing = walkToward(player, lure.x, lure.y, CONFIG.playerSpeed * dt);
+      player.walking = true;
+    } else {
+      // 在地圖上探索，優先去還沒走過的地方
+      // 剛剛去打怪或撿東西（離開探索超過 0.3 秒）：從現在的位置重新挑探索點，不走回頭
+      if (time - (player.exploreT ?? time) > 0.3) resumeExplore();
+      player.exploreT = time;
+      const w = player.waypoint = exploreTarget();
+      player.running = canRun; // 探索時用跑的
+      player.facing = walkToward(player, w.x, w.y, moveSpeed() * dt);
+      player.walking = true;
+    }
   }
   { const ox = player.x, oy = player.y; pushOutOfGraves(player, 12); stayWalkable(player, ox, oy); }
   // 體力：跑步時用掉，走路、站著、打怪時慢慢回來；用完了就改用走的，回到一定程度才再跑
@@ -2245,6 +2253,8 @@ function collectLights() {
     const k = l.life / l.max;
     out.push({ x: l.x, y: l.y, r: l.r * (0.7 + 0.3 * k), a: 1.4 * k });
   }
+  const bl = typeof boltLight === 'function' && boltLight(); // 閃電打到地上：那一帶一下子很亮（rain.js）
+  if (bl) out.push(bl);
   for (const s of scorches) {
     const ember = (s.life - (s.max - 1.5)) / 1.5;
     if (ember > 0) out.push({ x: s.x, y: s.y, r: 70, a: 0.5 * ember });
